@@ -1,0 +1,687 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shift Word to Back</title>
+<link rel="icon" type="image/png" href="../../../../../../udemy.png">
+<link rel="stylesheet" href="../../visualizer.css">
+<style>
+    :root {
+        --rest: #3b6fd8;
+        --word: #db2777;
+        --counter: var(--cursor);
+    }
+
+    @media (prefers-color-scheme: dark) {
+        :root {
+            --rest: #6d9bff;
+            --word: #f472b6;
+        }
+    }
+
+    .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 16px;
+        justify-content: center;
+        margin-top: 8px;
+        font-size: 0.9rem;
+    }
+
+    .legend span::before {
+        content: "";
+        display: inline-block;
+        width: 12px;
+        height: 12px;
+        border-radius: 3px;
+        margin-right: 6px;
+        vertical-align: -1px;
+        background: var(--swatch);
+    }
+
+    input.word {
+        flex: 0 0 160px;
+        min-width: 0;
+    }
+</style>
+</head>
+<body>
+<main>
+    <h1>Shift the characters of a word to the back</h1>
+    <div class="card">
+        <p>
+            You are given a string <code>sentence</code> and a string <code>word</code>. The characters of
+            <code>word</code> appear in <code>sentence</code> in the exact same relative order, though not
+            necessarily contiguously. Move all characters that belong to <code>word</code> to the back, in their
+            original order, while all remaining characters stay at the front in their original relative order.
+        </p>
+        <p>
+            The characters of <code>word</code> are matched from left to right: each character of <code>word</code>
+            belongs to the first matching character of <code>sentence</code> after the previous match.
+        </p>
+        <p>
+            Work in place on a char array of <code>sentence</code>: apart from that array, use only O(1) extra space.
+        </p>
+    </div>
+
+    <div class="tabs" role="tablist">
+        <button class="tab" role="tab" data-strategy="bruteforce">Bruteforce</button>
+        <button class="tab" role="tab" data-strategy="readWrite">Read &amp; write pointers</button>
+    </div>
+    <p class="subtitle" id="strategy"></p>
+
+    <div class="card">
+        <div class="row">
+            <button data-sentence="seekers" data-word="eke">Example 1</button>
+            <button data-sentence="banana" data-word="an">Example 2</button>
+            <button data-sentence="hello" data-word="hello">Example 3</button>
+            <button id="random">Random</button>
+            <input id="custom" placeholder="Custom sentence, e.g. seekers">
+            <input id="customWord" class="word" placeholder="word, e.g. eke">
+            <button id="load">Load</button>
+        </div>
+        <div class="error" id="error"></div>
+    </div>
+
+    <div class="card">
+        <svg id="chart" viewBox="0 0 800 274" role="img" aria-label="Characters of the sentence being moved"></svg>
+        <div class="legend" id="legend">
+            <span style="--swatch: var(--rest)">stays in front</span>
+            <span style="--swatch: var(--word)">belongs to the word</span>
+        </div>
+        <div class="row controls">
+            <button id="reset" title="Reset">⏮ Reset</button>
+            <button id="back" title="Back (←)">◀ Back</button>
+            <button id="play" class="primary" title="Play / Pause (Space)">▶ Play</button>
+            <button id="next" title="Next (→)">Next ▶</button>
+        </div>
+        <p class="muted hint">
+            Keyboard: <kbd>←</kbd> <kbd>→</kbd> step, <kbd>Space</kbd> play / pause, <kbd>End</kbd> last step
+        </p>
+    </div>
+
+    <div class="card">
+        <div class="grid">
+            <div class="stat">
+                <div class="label" id="label0"></div>
+                <div class="value" id="stat0">–</div>
+            </div>
+            <div class="stat">
+                <div class="label" id="label1"></div>
+                <div class="value" id="stat1">–</div>
+            </div>
+            <div class="stat">
+                <div class="label" id="label2"></div>
+                <div class="value" id="stat2">–</div>
+            </div>
+            <div class="stat">
+                <div class="label" id="counterLabel"></div>
+                <div class="value counter" id="counter">0</div>
+            </div>
+        </div>
+        <div class="message" id="message"></div>
+        <div class="result" id="result"></div>
+        <div style="margin-top: 12px">
+            <strong>Log</strong>
+            <ol id="log"></ol>
+            <div class="muted" id="noLog">Nothing done yet.</div>
+        </div>
+    </div>
+</main>
+
+<script>
+    const SVG_NS = "http://www.w3.org/2000/svg";
+    const W = 800;
+    const ROW_Y = 132;      // top of the main row
+    const CELL_H = 52;
+    const KIND_COLORS = { rest: "var(--rest)", word: "var(--word)" };
+
+    let sentence = "";
+    let word = "";
+    let strategy = "readWrite";
+    let steps = [];     // snapshot after each step, steps[0] = before the first action
+    let current = 0;
+    let timer = null;
+
+    // spaces are hard to see in a cell
+    const show = c => c === " " ? "␣" : c;
+    const text = chars => chars.map(show).join("");
+
+    // indices of the sentence that belong to the word: the first match after the previous one
+    function matchWord(sentence, word) {
+        const matched = new Set();
+        let wordIndex = 0;
+        [...sentence].forEach((c, i) => {
+            if (wordIndex < word.length && c === word[wordIndex]) {
+                matched.add(i);
+                wordIndex++;
+            }
+        });
+        return matched;
+    }
+
+    // Every character remembers whether it belongs to the word, so its color follows it around.
+    // Every builder records snapshots of the same shape, so one renderer draws all strategies:
+    //   chars, kinds: current characters and "word" | "rest" for each
+    //   cells:    per index "settled" | "active" | "done" | "faded" | ""
+    //   arcs:     [{ from, to }] character moves
+    //   pointers: [{ index, label }] under the row
+    //   carry:    { index, label } character held in a variable, drawn under that index
+    //   wordIndex: next character of the word to match (word row), wordDone: how many are handled
+    function recorder(sentence, word) {
+        const n = sentence.length;
+        const matched = matchWord(sentence, word);
+        const chars = [...sentence];
+        const kinds = chars.map((_, i) => matched.has(i) ? "word" : "rest");
+        const steps = [];
+        const log = [];
+        const record = (counter, fields) => steps.push({
+            chars: [...chars], kinds: [...kinds], log: [...log], counter,
+            cells: Array(n).fill(""), arcs: [], pointers: [], carry: null, wordIndex: null, wordDone: 0,
+            stats: ["–", "–", "–"], color: null,
+            ...fields
+        });
+        // writes chars[to] = value and lets its kind travel along
+        const write = (to, value, kind) => {
+            chars[to] = value;
+            kinds[to] = kind;
+        };
+        return { n, chars, kinds, steps, log, record, write };
+    }
+
+    // Move one word character at a time to the end, mirrors solution/ShiftWordBackBruteforce.kt.
+    function buildBruteforceSteps(sentence, word) {
+        const { n, chars, kinds, steps, log, record, write } = recorder(sentence, word);
+        const w = word.length;
+        let writes = 0;
+        let index = 0;
+
+        record(writes, {
+            stats: [`0 / ${w}`, "–", "–"], wordIndex: w > 0 ? 0 : null,
+            message: w === 0
+                ? "The word is empty → nothing to move."
+                : `n = ${n}, w = ${w}: move the ${w} characters of the word to the end, one at a time.`
+        });
+
+        for (let k = 0; k < w; k++) {
+            const c = word[k];
+            const moveText = `${k + 1} / ${w}`;
+            const start = index;
+            while (chars[index] !== c) {
+                index++;
+            }
+            // the moved characters at the back stay in front of the new one
+            const backFrom = n - k;
+            const cellsFor = active => chars.map((_, i) => i === active ? "active" : i >= backFrom ? "settled" : "");
+            record(writes, {
+                stats: [moveText, index, show(c)], color: "var(--word)", wordIndex: k, wordDone: k,
+                cells: cellsFor(index),
+                pointers: [{ index, label: "index" }],
+                carry: { index, label: `c = ${show(c)}` },
+                message: index === start
+                    ? `word[${k}] = '${show(c)}' is at index ${index}: save it in c.`
+                    : `Search from index ${start}: word[${k}] = '${show(c)}' is at index ${index}. Save it in c.`
+            });
+
+            for (let shift = index + 1; shift < n; shift++) {
+                write(shift - 1, chars[shift], kinds[shift]);
+                writes++;
+                record(writes, {
+                    stats: [moveText, shift, show(c)], color: "var(--cursor)", wordIndex: k, wordDone: k,
+                    cells: chars.map((_, i) => i < index || i > shift ? "faded" : i === shift - 1 ? "active" : "done"),
+                    arcs: [{ from: shift, to: shift - 1 }],
+                    pointers: [{ index: shift, label: "shift" }],
+                    carry: { index, label: `c = ${show(c)}` },
+                    message: `Shift '${show(chars[shift - 1])}' from index ${shift} one step left to index ${shift - 1}.`
+                });
+            }
+
+            write(n - 1, c, "word");
+            writes++;
+            log.push(`Moved word[${k}] = '${show(c)}' to the end → "${text(chars)}"`);
+            record(writes, {
+                stats: [moveText, "–", "–"], color: "var(--word)", wordIndex: k + 1 < w ? k + 1 : null, wordDone: k + 1,
+                cells: chars.map((_, i) => i === n - 1 ? "active" : i >= n - k - 1 ? "settled" : ""),
+                message: `Put c = '${show(c)}' into the last cell. ${k + 1 < w ? `Next: word[${k + 1}] = '${show(word[k + 1])}', searched from index ${index}.` : "All characters of the word moved."}`
+            });
+        }
+
+        record(writes, {
+            stats: [`${w} / ${w}`, "–", "–"], color: "var(--good)", wordDone: w,
+            cells: Array(n).fill("settled"),
+            message: `Done: ${w} moves, ${writes} writes.`
+        });
+        return steps;
+    }
+
+    // One pass with a read and a write pointer, then the word into the last cells, mirrors solution/ShiftWordBackReadWrite.kt.
+    function buildReadWriteSteps(sentence, word) {
+        const { n, chars, kinds, steps, log, record, write } = recorder(sentence, word);
+        const w = word.length;
+        let writes = 0;
+        let wordIndex = 0;
+        let writer = 0;
+
+        const pointersFor = (reader, writer) => reader === writer
+            ? [{ index: reader, label: "read = write" }]
+            : [{ index: reader, label: "read" }, { index: writer, label: "write" }];
+
+        record(writes, {
+            stats: ["–", "–", w > 0 ? `0 → '${show(word[0])}'` : "–"], wordIndex: w > 0 ? 0 : null,
+            pointers: n > 0 ? pointersFor(0, 0) : [],
+            message: n === 0
+                ? "The sentence is empty → nothing to move."
+                : "Start with reader = 0, writer = 0, wordIndex = 0."
+        });
+
+        for (let reader = 0; reader < n; reader++) {
+            const c = chars[reader];
+            const kind = kinds[reader];
+            const target = writer;
+            write(writer, c, kind);
+            writes++;
+            const isMatch = wordIndex < w && c === word[wordIndex];
+            const message = isMatch
+                ? `'${show(c)}' is word[${wordIndex}] → it belongs to the word. Only the reader moves on, writer stays at ${writer}.`
+                : `'${show(c)}' ${wordIndex < w ? `is not word[${wordIndex}] = '${show(word[wordIndex])}'` : "comes after the whole word"} → keep it at index ${writer}, both pointers move on.`;
+            if (isMatch) {
+                log.push(`Read '${show(c)}' at ${reader}: word[${wordIndex}], skipped`);
+                wordIndex++;
+            } else {
+                log.push(`Read '${show(c)}' at ${reader}: kept at index ${target}`);
+                writer++;
+            }
+            record(writes, {
+                stats: [reader, writer, wordIndex < w ? `${wordIndex} → '${show(word[wordIndex])}'` : `${wordIndex} (done)`],
+                color: isMatch ? "var(--word)" : "var(--rest)",
+                wordIndex: wordIndex < w ? wordIndex : null, wordDone: wordIndex,
+                cells: chars.map((_, i) => i < writer ? "done" : i === reader || i === target ? "active" : i < reader ? "faded" : ""),
+                arcs: reader === target ? [] : [{ from: reader, to: target }],
+                pointers: reader + 1 < n ? pointersFor(reader + 1, writer) : [{ index: writer, label: "write" }],
+                message
+            });
+        }
+
+        if (w > 0) {
+            record(writes, {
+                stats: ["done", writer, `${wordIndex} (done)`], color: "var(--word)", wordDone: w,
+                cells: chars.map((_, i) => i < writer ? "done" : "faded"),
+                message: `The ${n - w} kept characters are packed at the front. Now write the word into the last ${w} cells.`
+            });
+        }
+        for (let k = 0; k < w; k++) {
+            const index = n - w + k;
+            write(index, word[k], "word");
+            writes++;
+            log.push(`Wrote word[${k}] = '${show(word[k])}' to index ${index}`);
+            record(writes, {
+                stats: ["done", index, `${k}`], color: "var(--word)", wordIndex: k, wordDone: w,
+                cells: chars.map((_, i) => i < writer ? "done" : i === index ? "active" : i < index ? "settled" : "faded"),
+                pointers: [{ index, label: "n − w + k" }],
+                message: `elements[${n} − ${w} + ${k}] = word[${k}] = '${show(word[k])}'.`
+            });
+        }
+
+        record(writes, {
+            stats: ["done", "–", "–"], color: "var(--good)", wordDone: w,
+            cells: Array(n).fill("settled"),
+            message: `Done: one pass over the sentence and one over the word, ${writes} writes.`
+        });
+        return steps;
+    }
+
+    const STRATEGIES = {
+        bruteforce: {
+            build: buildBruteforceSteps,
+            labels: ["Move", "Index", "c"],
+            counter: "Writes",
+            description: `Strategy shown (<code>solution/ShiftWordBackBruteforce.kt</code>): find the next character of
+                the word, <strong>shift everything after it one step left</strong> and put it into the last cell.
+                O(n · w) time, O(1) extra space.`
+        },
+        readWrite: {
+            build: buildReadWriteSteps,
+            labels: ["Reader", "Writer", "wordIndex → next"],
+            counter: "Writes",
+            description: `Strategy shown (<code>solution/ShiftWordBackReadWrite.kt</code>): a
+                <strong>read</strong> and a <strong>write pointer</strong> pack the
+                <strong style="color: var(--rest)">other characters</strong> at the front; the write pointer skips
+                the <strong style="color: var(--word)">word's characters</strong>, which are written into the last
+                cells at the end. O(n) time, O(1) extra space.`
+        }
+    };
+
+    // Cross-checks: each tab is checked against the other approach.
+    function shiftWordToBackReadWrite(sentence, word) {
+        const chars = [...sentence];
+        let wordIndex = 0;
+        let writer = 0;
+        for (const c of sentence) {
+            chars[writer] = c;
+            if (wordIndex < word.length && c === word[wordIndex]) {
+                wordIndex++;
+            } else {
+                writer++;
+            }
+        }
+        [...word].forEach((c, k) => {
+            chars[sentence.length - word.length + k] = c;
+        });
+        return chars.join("");
+    }
+
+    function shiftWordToBackBruteforce(sentence, word) {
+        const chars = [...sentence];
+        let index = 0;
+        for (const c of word) {
+            while (chars[index] !== c) {
+                index++;
+            }
+            chars.splice(index, 1);
+            chars.push(c);
+        }
+        return chars.join("");
+    }
+
+    function el(name, attrs = {}, content) {
+        const node = document.createElementNS(SVG_NS, name);
+        for (const [key, value] of Object.entries(attrs)) {
+            node.setAttribute(key, value);
+        }
+        if (content !== undefined) {
+            node.textContent = content;
+        }
+        return node;
+    }
+
+    function renderChart(step) {
+        const svg = document.getElementById("chart");
+        svg.replaceChildren();
+
+        const n = sentence.length;
+        if (n === 0) {
+            svg.append(el("text", { x: W / 2, y: ROW_Y + 30, "text-anchor": "middle", "font-size": 16, fill: "var(--muted)" }, "empty sentence"));
+            return;
+        }
+        const cw = Math.min(72, 720 / n);
+        const left = (W - n * cw) / 2;
+        const x = i => left + i * cw;              // left edge of cell i
+        const cx = i => x(i) + cw / 2;             // center of cell i
+        const below = ROW_Y + CELL_H;
+        const charSize = Math.min(22, cw * 0.55);
+        const smallSize = Math.min(13, charSize);
+
+        // arrowhead for the move arcs
+        const defs = el("defs");
+        const marker = el("marker", { id: "arrow", viewBox: "0 0 10 10", refX: 8, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto-start-reverse" });
+        marker.append(el("path", { d: "M0,0 L10,5 L0,10 z", fill: "var(--cursor)" }));
+        defs.append(marker);
+        svg.append(defs);
+
+        // faint input row, the word's characters in the word color
+        const matched = matchWord(sentence, word);
+        svg.append(el("text", { x: left - 8, y: 30, "text-anchor": "end", "font-size": 11, fill: "var(--muted)" }, "input"));
+        [...sentence].forEach((c, i) => {
+            const color = matched.has(i) ? KIND_COLORS.word : KIND_COLORS.rest;
+            svg.append(el("rect", { x: x(i) + 3, y: 12, width: cw - 6, height: 26, rx: 4, fill: color, "fill-opacity": 0.08, stroke: color, "stroke-opacity": 0.5 }));
+            svg.append(el("text", { x: cx(i), y: 30, "text-anchor": "middle", "font-size": smallSize, fill: "var(--muted)" }, show(c)));
+        });
+
+        // word row: handled characters filled, the next one to match framed in the cursor color
+        svg.append(el("text", { x: left - 8, y: 66, "text-anchor": "end", "font-size": 11, fill: "var(--muted)" }, "word"));
+        if (word.length === 0) {
+            svg.append(el("text", { x: left, y: 66, "font-size": 12, fill: "var(--muted)" }, "(empty)"));
+        }
+        [...word].forEach((c, k) => {
+            const isNext = step.wordIndex === k;
+            svg.append(el("rect", {
+                x: x(k) + 3, y: 48, width: cw - 6, height: 26, rx: 4,
+                fill: "var(--word)", "fill-opacity": k < step.wordDone ? 0.3 : 0.08,
+                stroke: isNext ? "var(--cursor)" : "var(--word)", "stroke-width": isNext ? 2.5 : 1, "stroke-opacity": isNext ? 1 : 0.5
+            }));
+            svg.append(el("text", { x: cx(k), y: 66, "text-anchor": "middle", "font-size": smallSize, fill: "var(--text)" }, show(c)));
+        });
+
+        // main row: the fill shows whether a character belongs to the word, the border its state in this step
+        step.chars.forEach((c, i) => {
+            const state = step.cells[i];
+            const kindColor = KIND_COLORS[step.kinds[i]];
+            let stroke = kindColor;
+            let strokeWidth = 2;
+            if (state === "settled") {
+                stroke = "var(--good)";
+                strokeWidth = 3;
+            } else if (state === "active") {
+                stroke = "var(--cursor)";
+                strokeWidth = 3.5;
+            }
+            const opacity = state === "faded" ? 0.35 : 1;
+            svg.append(el("rect", {
+                x: x(i) + 3, y: ROW_Y, width: cw - 6, height: CELL_H, rx: 6,
+                fill: kindColor, "fill-opacity": state === "done" ? 0.3 : 0.16, stroke, "stroke-width": strokeWidth, opacity
+            }));
+            svg.append(el("text", {
+                x: cx(i), y: ROW_Y + CELL_H / 2 + charSize * 0.35, "text-anchor": "middle",
+                "font-size": charSize, "font-weight": 600, "font-family": "ui-monospace, monospace", fill: "var(--text)", opacity
+            }, show(c)));
+            svg.append(el("text", {
+                x: cx(i), y: below + 16, "text-anchor": "middle", "font-size": 11, fill: "var(--muted)"
+            }, i));
+        });
+
+        // arcs above the row: a character moving from one cell to another
+        for (const { from, to } of step.arcs) {
+            const height = Math.min(30, 10 + Math.abs(to - from) * 3);
+            svg.append(el("path", {
+                d: `M${cx(from)},${ROW_Y - 4} Q${(cx(from) + cx(to)) / 2},${ROW_Y - 4 - height * 2} ${cx(to)},${ROW_Y - 4}`,
+                fill: "none", stroke: "var(--cursor)", "stroke-width": 2.5, "marker-end": "url(#arrow)"
+            }));
+        }
+
+        // pointers below the index labels
+        for (const { index, label } of step.pointers) {
+            if (index < 0 || index >= n) {
+                continue;
+            }
+            svg.append(el("text", {
+                x: cx(index), y: below + 34, "text-anchor": "middle", "font-size": 12, "font-weight": 700, fill: "var(--cursor)"
+            }, `▲ ${label}`));
+        }
+
+        // character held in a variable, drawn under its cell and kept inside the view
+        if (step.carry !== null) {
+            const width = Math.max(cw - 6, 90);
+            const boxX = Math.max(4, Math.min(W - width - 4, cx(step.carry.index) - width / 2));
+            svg.append(el("rect", {
+                x: boxX, y: below + 44, width, height: 28, rx: 6,
+                fill: "var(--cursor)", "fill-opacity": 0.15, stroke: "var(--cursor)", "stroke-width": 2
+            }));
+            svg.append(el("text", {
+                x: boxX + width / 2, y: below + 63, "text-anchor": "middle", "font-size": 13, "font-weight": 700, fill: "var(--text)"
+            }, step.carry.label));
+        }
+    }
+
+    function render() {
+        const step = steps[current];
+        const isDone = current === steps.length - 1;
+        const config = STRATEGIES[strategy];
+
+        renderChart(step);
+
+        config.labels.forEach((label, i) => {
+            document.getElementById(`label${i}`).textContent = label;
+            document.getElementById(`stat${i}`).textContent = step.stats[i];
+        });
+        document.getElementById("counterLabel").textContent = config.counter;
+        document.getElementById("counter").textContent = step.counter;
+
+        const message = document.getElementById("message");
+        message.textContent = step.message;
+        message.style.borderLeftColor = step.color || "";
+
+        const [checkName, check] = strategy === "readWrite"
+            ? ["bruteforce", shiftWordToBackBruteforce]
+            : ["read & write", shiftWordToBackReadWrite];
+        const expected = check(sentence, word);
+        const actual = step.chars.join("");
+        document.getElementById("result").textContent = isDone
+            ? `Result = "${actual}" ${actual === expected ? "✓" : "✗"} (${checkName} cross-check: "${expected}")`
+            : "";
+
+        const list = document.getElementById("log");
+        list.replaceChildren(...step.log.map(entry => {
+            const item = document.createElement("li");
+            item.textContent = entry;
+            return item;
+        }));
+        document.getElementById("noLog").style.display = step.log.length ? "none" : "block";
+
+        document.getElementById("reset").disabled = current === 0;
+        document.getElementById("back").disabled = current === 0;
+        document.getElementById("next").disabled = isDone;
+    }
+
+    // rebuild the snapshots for the current input and strategy, start from the beginning
+    function rebuild() {
+        stop();
+        steps = STRATEGIES[strategy].build(sentence, word);
+        current = 0;
+        render();
+    }
+
+    function load(newSentence, newWord) {
+        sentence = newSentence;
+        word = newWord;
+        document.getElementById("custom").value = sentence;
+        document.getElementById("customWord").value = word;
+        document.getElementById("error").textContent = "";
+        rebuild();
+    }
+
+    function selectStrategy(name) {
+        strategy = STRATEGIES[name] ? name : "readWrite";
+        document.querySelectorAll("[data-strategy]").forEach(tab => {
+            tab.setAttribute("aria-selected", tab.dataset.strategy === strategy);
+        });
+        document.getElementById("strategy").innerHTML = STRATEGIES[strategy].description;
+        try {
+            history.replaceState(null, "", `#${strategy}`);
+        } catch (e) {
+            // some browsers block history changes for pages opened from disk, the tab still works
+        }
+    }
+
+    function go(index) {
+        current = Math.max(0, Math.min(steps.length - 1, index));
+        render();
+    }
+
+    function play() {
+        if (current === steps.length - 1) {
+            current = 0;
+        }
+        document.getElementById("play").textContent = "⏸ Pause";
+        timer = setInterval(() => {
+            if (current >= steps.length - 1) {
+                stop();
+                return;
+            }
+            go(current + 1);
+        }, 800);
+    }
+
+    function stop() {
+        clearInterval(timer);
+        timer = null;
+        document.getElementById("play").textContent = "▶ Play";
+    }
+
+    function parseCustom(sentence, word) {
+        if (sentence.length > 20) {
+            throw new Error("Keep the sentence to 20 characters or fewer so it stays readable.");
+        }
+        if (!/^[\x20-\x7e]*$/.test(sentence + word)) {
+            throw new Error("Use printable ASCII characters only.");
+        }
+        if (matchWord(sentence, word).size !== word.length) {
+            throw new Error(`"${word}" is not a subsequence of "${sentence}": its characters must appear in this order.`);
+        }
+        return [sentence, word];
+    }
+
+    document.querySelectorAll("[data-strategy]").forEach(tab => {
+        tab.addEventListener("click", () => {
+            selectStrategy(tab.dataset.strategy);
+            rebuild();
+        });
+    });
+
+    document.querySelectorAll("[data-sentence]").forEach(button => {
+        button.addEventListener("click", () => load(button.dataset.sentence, button.dataset.word));
+    });
+
+    // a random sentence over a small alphabet (so letters repeat), and a random subsequence of it as the word
+    document.getElementById("random").addEventListener("click", () => {
+        const length = 6 + Math.floor(Math.random() * 7);
+        const randomSentence = Array.from({ length }, () => "abcde"[Math.floor(Math.random() * 5)]).join("");
+        const randomWord = [...randomSentence].filter(() => Math.random() < 0.35).slice(0, 4).join("") || randomSentence[0];
+        load(randomSentence, randomWord);
+    });
+
+    document.getElementById("load").addEventListener("click", () => {
+        try {
+            load(...parseCustom(document.getElementById("custom").value, document.getElementById("customWord").value));
+        } catch (e) {
+            document.getElementById("error").textContent = e.message;
+        }
+    });
+
+    for (const id of ["custom", "customWord"]) {
+        document.getElementById(id).addEventListener("keydown", e => {
+            if (e.key === "Enter") {
+                document.getElementById("load").click();
+            }
+        });
+    }
+
+    document.getElementById("reset").addEventListener("click", () => {
+        stop();
+        go(0);
+    });
+    document.getElementById("back").addEventListener("click", () => {
+        stop();
+        go(current - 1);
+    });
+    document.getElementById("next").addEventListener("click", () => {
+        stop();
+        go(current + 1);
+    });
+    document.getElementById("play").addEventListener("click", () => (timer ? stop() : play()));
+
+    document.addEventListener("keydown", e => {
+        if (e.target.tagName === "INPUT") {
+            return;
+        }
+        if (e.key === "ArrowRight") {
+            stop();
+            go(current + 1);
+        } else if (e.key === "ArrowLeft") {
+            stop();
+            go(current - 1);
+        } else if (e.key === "End") {
+            stop();
+            go(steps.length - 1);
+        } else if (e.key === " ") {
+            e.preventDefault();
+            timer ? stop() : play();
+        }
+    });
+
+    // the selected tab is kept in the URL hash, e.g. ShiftWordBack.html#bruteforce
+    selectStrategy(location.hash.slice(1));
+    load("seekers", "eke");
+</script>
+</body>
+</html>
