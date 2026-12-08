@@ -1,0 +1,731 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prefix/Suffix Swap</title>
+<link rel="icon" type="image/png" href="../../../../../../udemy.png">
+<link rel="stylesheet" href="../../visualizer.css">
+<style>
+    :root {
+        --prefix: #3b6fd8;
+        --middle: #9333ea;
+        --suffix: #db2777;
+        --counter: var(--cursor);
+    }
+
+    @media (prefers-color-scheme: dark) {
+        :root {
+            --prefix: #6d9bff;
+            --middle: #c084fc;
+            --suffix: #f472b6;
+        }
+    }
+
+    .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 16px;
+        justify-content: center;
+        margin-top: 8px;
+        font-size: 0.9rem;
+    }
+
+    .legend span::before {
+        content: "";
+        display: inline-block;
+        width: 12px;
+        height: 12px;
+        border-radius: 3px;
+        margin-right: 6px;
+        vertical-align: -1px;
+        background: var(--swatch);
+    }
+</style>
+</head>
+<body>
+<main>
+    <h1>Move the prefix of a string to the back</h1>
+    <div class="card">
+        <p>
+            You are given a string <code>text</code> whose length is a multiple of 3. Split it into three parts of
+            equal length: the prefix, the middle and the suffix. Return the string middle + suffix + prefix, i.e.
+            move the prefix to the back.
+        </p>
+        <p>
+            Work in place on a char array of <code>text</code>: apart from that array, use only O(1) extra space.
+        </p>
+    </div>
+
+    <div class="tabs" role="tablist">
+        <button class="tab" role="tab" data-strategy="bruteforce">Bruteforce</button>
+        <button class="tab" role="tab" data-strategy="threeWay">Three-way swap</button>
+        <button class="tab" role="tab" data-strategy="reverseTrick">Reverse trick</button>
+    </div>
+    <p class="subtitle" id="strategy"></p>
+
+    <div class="card">
+        <div class="row">
+            <button data-example="twopointr">Example 1</button>
+            <button data-example="123456789">Example 2</button>
+            <button data-example="xyz">Example 3</button>
+            <button id="random">Random</button>
+            <input id="custom" placeholder="Custom text, length a multiple of 3, e.g. abcdefghi">
+            <button id="load">Load</button>
+        </div>
+        <div class="error" id="error"></div>
+    </div>
+
+    <div class="card">
+        <svg id="chart" viewBox="0 0 800 264" role="img" aria-label="Characters of the text being moved"></svg>
+        <div class="legend" id="legend">
+            <span style="--swatch: var(--prefix)">prefix</span>
+            <span style="--swatch: var(--middle)">middle</span>
+            <span style="--swatch: var(--suffix)">suffix</span>
+        </div>
+        <div class="row controls">
+            <button id="reset" title="Reset">⏮ Reset</button>
+            <button id="back" title="Back (←)">◀ Back</button>
+            <button id="play" class="primary" title="Play / Pause (Space)">▶ Play</button>
+            <button id="next" title="Next (→)">Next ▶</button>
+        </div>
+        <p class="muted hint">
+            Keyboard: <kbd>←</kbd> <kbd>→</kbd> step, <kbd>Space</kbd> play / pause, <kbd>End</kbd> last step
+        </p>
+    </div>
+
+    <div class="card">
+        <div class="grid">
+            <div class="stat">
+                <div class="label" id="label0"></div>
+                <div class="value" id="stat0">–</div>
+            </div>
+            <div class="stat">
+                <div class="label" id="label1"></div>
+                <div class="value" id="stat1">–</div>
+            </div>
+            <div class="stat">
+                <div class="label" id="label2"></div>
+                <div class="value" id="stat2">–</div>
+            </div>
+            <div class="stat">
+                <div class="label" id="counterLabel"></div>
+                <div class="value counter" id="counter">0</div>
+            </div>
+        </div>
+        <div class="message" id="message"></div>
+        <div class="result" id="result"></div>
+        <div style="margin-top: 12px">
+            <strong>Log</strong>
+            <ol id="log"></ol>
+            <div class="muted" id="noLog">Nothing done yet.</div>
+        </div>
+    </div>
+</main>
+
+<script>
+    const SVG_NS = "http://www.w3.org/2000/svg";
+    const W = 800;
+    const ROW_Y = 124;      // top of the main row
+    const CELL_H = 52;
+    const PART_COLORS = ["var(--prefix)", "var(--middle)", "var(--suffix)"];
+    const PART_NAMES = ["prefix", "middle", "suffix"];
+
+    let text = "";
+    let strategy = "reverseTrick";
+    let steps = [];     // snapshot after each step, steps[0] = before the first action
+    let current = 0;
+    let timer = null;
+
+    // spaces are hard to see in a cell
+    const show = c => c === " " ? "␣" : c;
+    const word = chars => chars.map(show).join("");
+
+    // Every character remembers the part it started in, so its color follows it around.
+    // Every builder records snapshots of the same shape, so one renderer draws all strategies:
+    //   chars, parts: current characters and the part (0, 1, 2) each one came from
+    //   cells:    per index "settled" | "active" | "done" | "faded" | ""
+    //   arcs:     [{ from, to, both }] character moves (both = swap)
+    //   pointers: [{ index, label }] under the row
+    //   carry:    { index, label } character held in a variable, drawn under that index
+    //   bracket:  { from, to, label } segment being worked on
+    function recorder(input) {
+        const n = input.length;
+        const p = n / 3;
+        const chars = [...input];
+        const parts = chars.map((_, i) => Math.floor(i / p));
+        const steps = [];
+        const log = [];
+        const record = (counter, fields) => steps.push({
+            chars: [...chars], parts: [...parts], log: [...log], counter,
+            cells: Array(n).fill(""), arcs: [], pointers: [], carry: null, bracket: null,
+            stats: ["–", "–", "–"], color: null,
+            ...fields
+        });
+        // writes chars[to] = value and lets its part travel along
+        const write = (to, value, part) => {
+            chars[to] = value;
+            parts[to] = part;
+        };
+        return { n, p, chars, parts, steps, log, record, write };
+    }
+
+    // p passes of rotating left by one, mirrors solution/PrefixSuffixSwapBruteforce.kt.
+    function buildBruteforceSteps(input) {
+        const { n, p, chars, parts, steps, log, record, write } = recorder(input);
+        let writes = 0;
+
+        record(writes, {
+            stats: [`0 / ${p}`, "–", "–"],
+            message: n === 0
+                ? "The text is empty → nothing to move."
+                : `n = ${n} → p = n / 3 = ${p} passes, each moves every character one step left.`
+        });
+
+        for (let pass = 1; pass <= p; pass++) {
+            const passText = `${pass} / ${p}`;
+            const first = chars[0];
+            const firstPart = parts[0];
+            record(writes, {
+                stats: [passText, "–", show(first)], color: "var(--prefix)",
+                cells: chars.map((_, i) => i === 0 ? "active" : ""),
+                carry: { index: 0, label: `first = ${show(first)}` },
+                message: `Pass ${pass}: first = text[0] = '${show(first)}', it goes to the end after the shift.`
+            });
+
+            for (let index = 1; index < n; index++) {
+                const moving = chars[index];
+                write(index - 1, moving, parts[index]);
+                writes++;
+                record(writes, {
+                    stats: [passText, index, show(first)], color: "var(--cursor)",
+                    cells: chars.map((_, i) => i < index - 1 ? "done" : i === index - 1 ? "active" : "faded"),
+                    arcs: [{ from: index, to: index - 1 }],
+                    pointers: [{ index, label: "index" }],
+                    carry: { index: 0, label: `first = ${show(first)}` },
+                    message: `Shift '${show(moving)}' from index ${index} one step left to index ${index - 1}.`
+                });
+            }
+
+            write(n - 1, first, firstPart);
+            writes++;
+            log.push(`Pass ${pass}: rotated left by one → "${word(chars)}"`);
+            record(writes, {
+                stats: [passText, "–", "–"], color: "var(--prefix)",
+                cells: chars.map((_, i) => i === n - 1 ? "active" : "done"),
+                arcs: n > 1 ? [{ from: 0, to: n - 1 }] : [],
+                message: `Put first = '${show(first)}' into the last cell. Pass ${pass} done: ${n} writes.`
+            });
+        }
+
+        if (n > 0) {
+            record(writes, {
+                stats: [`${p} / ${p}`, "–", "–"], color: "var(--good)",
+                cells: Array(n).fill("settled"),
+                message: `Done: ${p} passes × ${n} writes = ${writes} writes.`
+            });
+        }
+        return steps;
+    }
+
+    // Three pointers, one per part, rotate the characters at the same offset, mirrors solution/PrefixSuffixSwapThreeWay.kt.
+    function buildThreeWaySteps(input) {
+        const { n, p, chars, parts, steps, log, record, write } = recorder(input);
+        const placed = new Set();
+        let writes = 0;
+
+        record(writes, {
+            message: n === 0
+                ? "The text is empty → nothing to move."
+                : `n = ${n} → p = ${p}. Start with prefix = 0, center = ${p}, suffix = ${2 * p}.`
+        });
+
+        for (let offset = 0; offset < p; offset++) {
+            const prefix = offset;
+            const center = p + offset;
+            const suffix = 2 * p + offset;
+            const pointers = [
+                { index: prefix, label: "prefix" },
+                { index: center, label: "center" },
+                { index: suffix, label: "suffix" }
+            ];
+            const cellsFor = () => chars.map((_, i) => i === prefix || i === center || i === suffix
+                ? "active" : placed.has(i) ? "settled" : "faded");
+            const stats = [`${prefix} · ${center} · ${suffix}`, `${offset + 1} / ${p}`];
+            const [a, b, c] = [chars[prefix], chars[center], chars[suffix]];
+            const [pa, pb, pc] = [parts[prefix], parts[center], parts[suffix]];
+
+            record(writes, {
+                stats: [...stats, show(c)], color: "var(--suffix)",
+                cells: cellsFor(), pointers,
+                carry: { index: suffix, label: `temp = ${show(c)}` },
+                message: `prefix ${prefix} < p ${p} → save temp = text[${suffix}] = '${show(c)}'.`
+            });
+
+            write(suffix, a, pa);
+            write(prefix, b, pb);
+            write(center, c, pc);
+            writes += 3;
+            placed.add(prefix).add(center).add(suffix);
+            log.push(`Offset ${offset}: '${show(a)}' '${show(b)}' '${show(c)}' → '${show(b)}' '${show(c)}' '${show(a)}'`);
+            record(writes, {
+                stats: [...stats, "–"], color: "var(--cursor)",
+                cells: cellsFor(), pointers,
+                arcs: [{ from: prefix, to: suffix }, { from: center, to: prefix }, { from: suffix, to: center }],
+                message: `'${show(a)}' → suffix, '${show(b)}' → prefix, temp '${show(c)}' → center. Move all three pointers right.`
+            });
+        }
+
+        if (n > 0) {
+            record(writes, {
+                stats: ["done", `${p} / ${p}`, "–"], color: "var(--good)",
+                cells: Array(n).fill("settled"),
+                message: `prefix ${p} = p → done: every character moved exactly once, ${writes} writes.`
+            });
+        }
+        return steps;
+    }
+
+    // Reverse all, then the first 2p and the last p characters, mirrors solution/PrefixSuffixSwapReverseTrick.kt.
+    function buildReverseTrickSteps(input) {
+        const { n, p, chars, parts, steps, log, record, write } = recorder(input);
+        let writes = 0;
+
+        record(writes, {
+            stats: ["– / 3", "–", `${p}`],
+            message: n === 0
+                ? "The text is empty → nothing to move."
+                : `n = ${n} → p = n / 3 = ${p}. Press Next ▶ to reverse the whole text.`
+        });
+        if (n === 0) {
+            return steps;
+        }
+
+        const phases = [
+            [0, n - 1, "reverse all"],
+            [0, 2 * p - 1, "reverse first 2p"],
+            [2 * p, n - 1, "reverse last p"]
+        ];
+        phases.forEach(([from, to, name], i) => {
+            const phase = i + 1;
+            const range = `text[${from}..${to}]`;
+            const bracket = { from, to, label: `${phase} · ${name}` };
+            // after phase 2 the first 2p characters are final
+            const cellsFor = (start, end, swapping) => chars.map((_, j) => {
+                if (phase === 3 && j < 2 * p) {
+                    return "settled";
+                }
+                if (swapping && swapping.includes(j)) {
+                    return "active";
+                }
+                if (j < from || j > to) {
+                    return "faded";
+                }
+                return start !== null && (j < start || j > end) ? "done" : "";
+            });
+            const snapshot = (start, end, swapping, message) => record(writes, {
+                bracket, color: swapping ? "var(--cursor)" : "var(--accent)",
+                cells: cellsFor(start, end, swapping),
+                arcs: swapping ? [{ from: swapping[0], to: swapping[1], both: true }] : [],
+                pointers: start === null ? [] : start === end
+                    ? [{ index: start, label: "left = right" }]
+                    : [{ index: start, label: "left" }, { index: end, label: "right" }],
+                stats: [`${phase} / 3`, start === null ? "–" : `left ${start} · right ${end}`, `${p}`],
+                message
+            });
+
+            if (to - from < 1) {
+                log.push(`Phase ${phase}: ${range} has a single character, skipped`);
+                snapshot(null, null, null, `Phase ${phase}: ${range} has a single character → nothing to reverse.`);
+                return;
+            }
+
+            let left = from;
+            let right = to;
+            snapshot(left, right, null, `Phase ${phase}: ${name}, ${range}. Start with left = ${left}, right = ${right}.`);
+
+            while (left < right) {
+                const a = chars[left];
+                const b = chars[right];
+                const pa = parts[left];
+                write(left, b, parts[right]);
+                write(right, a, pa);
+                writes += 2;
+                snapshot(left, right, [left, right], `left ${left} < right ${right} → swap '${show(a)}' ↔ '${show(b)}', then move both pointers inward.`);
+                left++;
+                right--;
+            }
+
+            log.push(`Phase ${phase}: ${name} → "${word(chars)}"`);
+            snapshot(left, right, null, `left ${left} ≥ right ${right} → pointers met, ${range} is reversed.`);
+        });
+
+        record(writes, {
+            stats: ["done", "–", `${p}`], color: "var(--good)",
+            cells: Array(n).fill("settled"),
+            message: `Done: "${word([...input])}" with the prefix moved to the back is "${word(chars)}", ${writes} writes.`
+        });
+        return steps;
+    }
+
+    const STRATEGIES = {
+        bruteforce: {
+            build: buildBruteforceSteps,
+            labels: ["Pass", "Index", "first"],
+            counter: "Writes",
+            description: `Strategy shown (<code>solution/PrefixSuffixSwapBruteforce.kt</code>): rotate left by
+                <strong>one character</strong>, p = n / 3 times. O(n²) time, O(1) extra space.`
+        },
+        threeWay: {
+            build: buildThreeWaySteps,
+            labels: ["prefix · center · suffix", "Offset", "temp"],
+            counter: "Writes",
+            description: `Strategy shown (<code>solution/PrefixSuffixSwapThreeWay.kt</code>): one pointer per part;
+                the <strong style="color: var(--middle)">middle</strong> character moves to the prefix, the
+                <strong style="color: var(--suffix)">suffix</strong> one to the middle and the
+                <strong style="color: var(--prefix)">prefix</strong> one to the suffix. O(n) time, O(1) extra space.`
+        },
+        reverseTrick: {
+            build: buildReverseTrickSteps,
+            labels: ["Phase", "Pointers", "p = n / 3"],
+            counter: "Writes",
+            description: `Strategy shown (<code>solution/PrefixSuffixSwapReverseTrick.kt</code>):
+                <strong>reverse all</strong>, then <strong>reverse the first 2p</strong>, then
+                <strong>reverse the last p</strong>, each with two converging pointers. O(n) time, O(1) extra space.`
+        }
+    };
+
+    // Cross-checks: the three-way swap checks the other tabs, the reverse trick checks the three-way tab.
+    function prefixSuffixSwapThreeWay(input) {
+        const p = input.length / 3;
+        const chars = [...input];
+        for (let i = 0; i < p; i++) {
+            const temp = chars[2 * p + i];
+            chars[2 * p + i] = chars[i];
+            chars[i] = chars[p + i];
+            chars[p + i] = temp;
+        }
+        return chars.join("");
+    }
+
+    function prefixSuffixSwapReverseTrick(input) {
+        const p = input.length / 3;
+        const chars = [...input];
+        const reverse = (left, right) => {
+            while (left < right) {
+                [chars[left], chars[right]] = [chars[right], chars[left]];
+                left++;
+                right--;
+            }
+        };
+        reverse(0, chars.length - 1);
+        reverse(0, 2 * p - 1);
+        reverse(2 * p, chars.length - 1);
+        return chars.join("");
+    }
+
+    function el(name, attrs = {}, content) {
+        const node = document.createElementNS(SVG_NS, name);
+        for (const [key, value] of Object.entries(attrs)) {
+            node.setAttribute(key, value);
+        }
+        if (content !== undefined) {
+            node.textContent = content;
+        }
+        return node;
+    }
+
+    function renderChart(step) {
+        const svg = document.getElementById("chart");
+        svg.replaceChildren();
+
+        const n = text.length;
+        if (n === 0) {
+            svg.append(el("text", { x: W / 2, y: ROW_Y + 30, "text-anchor": "middle", "font-size": 16, fill: "var(--muted)" }, "empty text"));
+            return;
+        }
+        const p = n / 3;
+        const cw = Math.min(72, 720 / n);
+        const left = (W - n * cw) / 2;
+        const x = i => left + i * cw;              // left edge of cell i
+        const cx = i => x(i) + cw / 2;             // center of cell i
+        const below = ROW_Y + CELL_H;
+        const charSize = Math.min(22, cw * 0.55);
+
+        // arrowhead for the move / swap arcs
+        const defs = el("defs");
+        const marker = el("marker", { id: "arrow", viewBox: "0 0 10 10", refX: 8, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto-start-reverse" });
+        marker.append(el("path", { d: "M0,0 L10,5 L0,10 z", fill: "var(--cursor)" }));
+        defs.append(marker);
+        svg.append(defs);
+
+        // faint input row, with the three parts named above it
+        svg.append(el("text", { x: left - 8, y: 46, "text-anchor": "end", "font-size": 11, fill: "var(--muted)" }, "input"));
+        for (let part = 0; part < 3; part++) {
+            svg.append(el("text", {
+                x: (x(part * p) + x((part + 1) * p)) / 2, y: 20, "text-anchor": "middle",
+                "font-size": 12, "font-weight": 700, fill: PART_COLORS[part]
+            }, PART_NAMES[part]));
+        }
+        [...text].forEach((c, i) => {
+            const color = PART_COLORS[Math.floor(i / p)];
+            svg.append(el("rect", { x: x(i) + 3, y: 28, width: cw - 6, height: 26, rx: 4, fill: color, "fill-opacity": 0.08, stroke: color, "stroke-opacity": 0.5 }));
+            svg.append(el("text", { x: cx(i), y: 46, "text-anchor": "middle", "font-size": Math.min(13, charSize), fill: "var(--muted)" }, show(c)));
+        });
+
+        // borders between the three parts of the main row
+        for (const boundary of [p, 2 * p]) {
+            svg.append(el("line", {
+                x1: x(boundary), x2: x(boundary), y1: ROW_Y - 10, y2: below + 6,
+                stroke: "var(--muted)", "stroke-width": 1.5, "stroke-dasharray": "4 4"
+            }));
+        }
+
+        // main row: the fill shows the part a character came from, the border its state in this step
+        step.chars.forEach((c, i) => {
+            const state = step.cells[i];
+            const partColor = PART_COLORS[step.parts[i]];
+            let stroke = partColor;
+            let strokeWidth = 2;
+            if (state === "settled") {
+                stroke = "var(--good)";
+                strokeWidth = 3;
+            } else if (state === "active") {
+                stroke = "var(--cursor)";
+                strokeWidth = 3.5;
+            }
+            const opacity = state === "faded" ? 0.35 : 1;
+            svg.append(el("rect", {
+                x: x(i) + 3, y: ROW_Y, width: cw - 6, height: CELL_H, rx: 6,
+                fill: partColor, "fill-opacity": state === "done" ? 0.3 : 0.16, stroke, "stroke-width": strokeWidth, opacity
+            }));
+            svg.append(el("text", {
+                x: cx(i), y: ROW_Y + CELL_H / 2 + charSize * 0.35, "text-anchor": "middle",
+                "font-size": charSize, "font-weight": 600, "font-family": "ui-monospace, monospace", fill: "var(--text)", opacity
+            }, show(c)));
+            svg.append(el("text", {
+                x: cx(i), y: below + 16, "text-anchor": "middle", "font-size": 11, fill: "var(--muted)"
+            }, i));
+        });
+
+        // arcs above the row: a character moving from one cell to another (both ends for a swap)
+        for (const { from, to, both } of step.arcs) {
+            const height = Math.min(42, 12 + Math.abs(to - from) * 3);
+            svg.append(el("path", {
+                d: `M${cx(from)},${ROW_Y - 4} Q${(cx(from) + cx(to)) / 2},${ROW_Y - 4 - height * 2} ${cx(to)},${ROW_Y - 4}`,
+                fill: "none", stroke: "var(--cursor)", "stroke-width": 2.5,
+                "marker-end": "url(#arrow)", ...(both ? { "marker-start": "url(#arrow)" } : {})
+            }));
+        }
+
+        // pointers below the index labels; after a reverse loop they may have crossed out of the row
+        for (const { index, label } of step.pointers) {
+            if (index < 0 || index >= n) {
+                continue;
+            }
+            svg.append(el("text", {
+                x: cx(index), y: below + 34, "text-anchor": "middle", "font-size": 12, "font-weight": 700, fill: "var(--cursor)"
+            }, `▲ ${label}`));
+        }
+
+        // character held in a variable (first / temp), drawn under its cell and kept inside the view
+        if (step.carry !== null) {
+            const width = Math.max(cw - 6, 90);
+            const boxX = Math.max(4, Math.min(W - width - 4, cx(step.carry.index) - width / 2));
+            svg.append(el("rect", {
+                x: boxX, y: below + 44, width, height: 28, rx: 6,
+                fill: "var(--cursor)", "fill-opacity": 0.15, stroke: "var(--cursor)", "stroke-width": 2
+            }));
+            svg.append(el("text", {
+                x: boxX + width / 2, y: below + 63, "text-anchor": "middle", "font-size": 13, "font-weight": 700, fill: "var(--text)"
+            }, step.carry.label));
+        }
+
+        // bracket under the segment being reversed
+        if (step.bracket !== null) {
+            const { from, to, label } = step.bracket;
+            const x1 = x(from) + 3;
+            const x2 = x(to + 1) - 3;
+            const y = below + 48;
+            svg.append(el("path", { d: `M${x1},${y - 8} V${y} H${x2} V${y - 8}`, fill: "none", stroke: "var(--accent)", "stroke-width": 2 }));
+            svg.append(el("text", {
+                x: (x1 + x2) / 2, y: y + 18, "text-anchor": "middle", "font-size": 13, "font-weight": 700, fill: "var(--accent)"
+            }, label));
+        }
+    }
+
+    function render() {
+        const step = steps[current];
+        const isDone = current === steps.length - 1;
+        const config = STRATEGIES[strategy];
+
+        renderChart(step);
+
+        config.labels.forEach((label, i) => {
+            document.getElementById(`label${i}`).textContent = label;
+            document.getElementById(`stat${i}`).textContent = step.stats[i];
+        });
+        document.getElementById("counterLabel").textContent = config.counter;
+        document.getElementById("counter").textContent = step.counter;
+
+        const message = document.getElementById("message");
+        message.textContent = step.message;
+        message.style.borderLeftColor = step.color || "";
+
+        const [checkName, check] = strategy === "threeWay"
+            ? ["reverse trick", prefixSuffixSwapReverseTrick]
+            : ["three-way swap", prefixSuffixSwapThreeWay];
+        const expected = check(text);
+        const actual = step.chars.join("");
+        document.getElementById("result").textContent = isDone
+            ? `Result = "${actual}" ${actual === expected ? "✓" : "✗"} (${checkName} cross-check: "${expected}")`
+            : "";
+
+        const list = document.getElementById("log");
+        list.replaceChildren(...step.log.map(entry => {
+            const item = document.createElement("li");
+            item.textContent = entry;
+            return item;
+        }));
+        document.getElementById("noLog").style.display = step.log.length ? "none" : "block";
+
+        document.getElementById("reset").disabled = current === 0;
+        document.getElementById("back").disabled = current === 0;
+        document.getElementById("next").disabled = isDone;
+    }
+
+    // rebuild the snapshots for the current input and strategy, start from the beginning
+    function rebuild() {
+        stop();
+        steps = STRATEGIES[strategy].build(text);
+        current = 0;
+        render();
+    }
+
+    function load(newText) {
+        text = newText;
+        document.getElementById("custom").value = text;
+        document.getElementById("error").textContent = "";
+        rebuild();
+    }
+
+    function selectStrategy(name) {
+        strategy = STRATEGIES[name] ? name : "reverseTrick";
+        document.querySelectorAll("[data-strategy]").forEach(tab => {
+            tab.setAttribute("aria-selected", tab.dataset.strategy === strategy);
+        });
+        document.getElementById("strategy").innerHTML = STRATEGIES[strategy].description;
+        try {
+            history.replaceState(null, "", `#${strategy}`);
+        } catch (e) {
+            // some browsers block history changes for pages opened from disk, the tab still works
+        }
+    }
+
+    function go(index) {
+        current = Math.max(0, Math.min(steps.length - 1, index));
+        render();
+    }
+
+    function play() {
+        if (current === steps.length - 1) {
+            current = 0;
+        }
+        document.getElementById("play").textContent = "⏸ Pause";
+        timer = setInterval(() => {
+            if (current >= steps.length - 1) {
+                stop();
+                return;
+            }
+            go(current + 1);
+        }, 800);
+    }
+
+    function stop() {
+        clearInterval(timer);
+        timer = null;
+        document.getElementById("play").textContent = "▶ Play";
+    }
+
+    function parseCustom(input) {
+        if (input.length % 3 !== 0) {
+            throw new Error(`The length must be a multiple of 3, "${input}" has ${input.length} characters.`);
+        }
+        if (input.length > 24) {
+            throw new Error("Keep it to 24 characters or fewer so the text stays readable.");
+        }
+        if (!/^[\x20-\x7e]*$/.test(input)) {
+            throw new Error("Use printable ASCII characters only.");
+        }
+        return input;
+    }
+
+    document.querySelectorAll("[data-strategy]").forEach(tab => {
+        tab.addEventListener("click", () => {
+            selectStrategy(tab.dataset.strategy);
+            rebuild();
+        });
+    });
+
+    document.querySelectorAll("[data-example]").forEach(button => {
+        button.addEventListener("click", () => load(button.dataset.example));
+    });
+
+    document.getElementById("random").addEventListener("click", () => {
+        const length = 3 * (1 + Math.floor(Math.random() * 4));
+        load(Array.from({ length }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join(""));
+    });
+
+    document.getElementById("load").addEventListener("click", () => {
+        try {
+            load(parseCustom(document.getElementById("custom").value));
+        } catch (e) {
+            document.getElementById("error").textContent = e.message;
+        }
+    });
+
+    document.getElementById("custom").addEventListener("keydown", e => {
+        if (e.key === "Enter") {
+            document.getElementById("load").click();
+        }
+    });
+
+    document.getElementById("reset").addEventListener("click", () => {
+        stop();
+        go(0);
+    });
+    document.getElementById("back").addEventListener("click", () => {
+        stop();
+        go(current - 1);
+    });
+    document.getElementById("next").addEventListener("click", () => {
+        stop();
+        go(current + 1);
+    });
+    document.getElementById("play").addEventListener("click", () => (timer ? stop() : play()));
+
+    document.addEventListener("keydown", e => {
+        if (e.target.tagName === "INPUT") {
+            return;
+        }
+        if (e.key === "ArrowRight") {
+            stop();
+            go(current + 1);
+        } else if (e.key === "ArrowLeft") {
+            stop();
+            go(current - 1);
+        } else if (e.key === "End") {
+            stop();
+            go(steps.length - 1);
+        } else if (e.key === " ") {
+            e.preventDefault();
+            timer ? stop() : play();
+        }
+    });
+
+    // the selected tab is kept in the URL hash, e.g. PrefixSuffixSwap.html#threeWay
+    selectStrategy(location.hash.slice(1));
+    load("twopointr");
+</script>
+</body>
+</html>
