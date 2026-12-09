@@ -19,6 +19,7 @@ inclusive end like the course pseudocode.
 
 Seen in:
     questions/array/rotate_array/solution/RotateArrayReverse.kt
+    questions/twopointer/prefix_suffix_swap/solution/PrefixSuffixSwapReverseTrick.kt   prefix to the back
 
 n: number of elements
 T: O(n) - every element is swapped at most twice

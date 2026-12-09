@@ -671,6 +671,8 @@
             stop();
             go(current - 1);
         } else if (e.key === "End") {
+            // without this, the browser also scrolls to the bottom of the page
+            e.preventDefault();
             stop();
             go(steps.length - 1);
         } else if (e.key === " ") {

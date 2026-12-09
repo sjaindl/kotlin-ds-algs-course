@@ -1,0 +1,719 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Circular Array Loop</title>
+<link rel="icon" type="image/png" href="../../../../../../udemy.png">
+<link rel="stylesheet" href="../../visualizer.css">
+<style>
+    :root {
+        --forward: #3b6fd8;
+        --backward: #db2777;
+        --counter: var(--cursor);
+    }
+
+    @media (prefers-color-scheme: dark) {
+        :root {
+            --forward: #6d9bff;
+            --backward: #f472b6;
+        }
+    }
+
+    .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 16px;
+        justify-content: center;
+        margin-top: 8px;
+        font-size: 0.9rem;
+    }
+
+    .legend span::before {
+        content: "";
+        display: inline-block;
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        margin-right: 6px;
+        vertical-align: -1px;
+        background: var(--swatch);
+    }
+</style>
+</head>
+<body>
+<main>
+    <h1>Find a cycle in a circular array</h1>
+    <div class="card">
+        <p>
+            You are playing a game involving a circular array of non-zero integers <code>nums</code>. Each
+            <code>nums[i]</code> denotes the number of indices forward/backward you must move if you are located at
+            index <code>i</code>: if <code>nums[i]</code> is positive, move <code>nums[i]</code> steps forward, and if
+            <code>nums[i]</code> is negative, move <code>abs(nums[i])</code> steps backward.
+        </p>
+        <p>
+            Since the array is circular, you may assume that moving forward from the last element puts you on the
+            first element, and moving backwards from the first element puts you on the last element.
+        </p>
+        <p>
+            A cycle in the array consists of a sequence of indices <code>seq</code> of length <code>k</code> where
+            following the movement rules above results in the repeating index sequence
+            <code>seq[0] -&gt; seq[1] -&gt; ... -&gt; seq[k - 1] -&gt; seq[0] -&gt; ...</code>, every
+            <code>nums[seq[j]]</code> is either all positive or all negative, and <code>k &gt; 1</code>.
+        </p>
+        <p>
+            Return <code>true</code> if there is a cycle in <code>nums</code>, or <code>false</code> otherwise.
+        </p>
+    </div>
+
+    <div class="tabs" role="tablist">
+        <button class="tab" role="tab" data-strategy="bruteforce">Bruteforce</button>
+        <button class="tab" role="tab" data-strategy="fastSlow">Fast &amp; slow pointers</button>
+    </div>
+    <p class="subtitle" id="strategy"></p>
+
+    <div class="card">
+        <div class="row">
+            <button data-example="2,-1,1,2,2">Example 1</button>
+            <button data-example="-1,-2,-3,-4,-5,6">Example 2</button>
+            <button data-example="1,-1,5,1,4">Example 3</button>
+            <button id="random">Random</button>
+            <input id="custom" placeholder="Custom nums, e.g. 2,-1,1,2,2">
+            <button id="load">Load</button>
+        </div>
+        <div class="error" id="error"></div>
+    </div>
+
+    <div class="card">
+        <svg id="chart" viewBox="0 0 800 444" role="img" aria-label="Circular array drawn as a graph of jumps"></svg>
+        <div class="legend" id="legend">
+            <span style="--swatch: var(--forward)">jumps forward</span>
+            <span style="--swatch: var(--backward)">jumps backward</span>
+        </div>
+        <div class="row controls">
+            <button id="reset" title="Reset">⏮ Reset</button>
+            <button id="back" title="Back (←)">◀ Back</button>
+            <button id="play" class="primary" title="Play / Pause (Space)">▶ Play</button>
+            <button id="next" title="Next (→)">Next ▶</button>
+        </div>
+        <p class="muted hint">
+            Keyboard: <kbd>←</kbd> <kbd>→</kbd> step, <kbd>Space</kbd> play / pause, <kbd>End</kbd> last step
+        </p>
+    </div>
+
+    <div class="card">
+        <div class="grid">
+            <div class="stat">
+                <div class="label" id="label0"></div>
+                <div class="value" id="stat0">–</div>
+            </div>
+            <div class="stat">
+                <div class="label" id="label1"></div>
+                <div class="value" id="stat1">–</div>
+            </div>
+            <div class="stat">
+                <div class="label" id="label2"></div>
+                <div class="value" id="stat2">–</div>
+            </div>
+            <div class="stat">
+                <div class="label" id="counterLabel"></div>
+                <div class="value counter" id="counter">0</div>
+            </div>
+        </div>
+        <div class="message" id="message"></div>
+        <div class="result" id="result"></div>
+        <div style="margin-top: 12px">
+            <strong>Log</strong>
+            <ol id="log"></ol>
+            <div class="muted" id="noLog">Nothing done yet.</div>
+        </div>
+    </div>
+</main>
+
+<script>
+    const SVG_NS = "http://www.w3.org/2000/svg";
+    const W = 800;
+    const CENTER = { x: 400, y: 222 };
+    const RADIUS = 140;     // circle the nodes sit on
+    const NODE_R = 25;
+
+    let nums = [];
+    let strategy = "fastSlow";
+    let steps = [];     // snapshot after each step, steps[0] = before the first action
+    let current = 0;
+    let timer = null;
+
+    const mod = (a, n) => ((a % n) + n) % n;
+    const nextOf = (values, i) => mod(i + values[i], values.length);
+    const direction = value => value > 0 ? "forward" : "backward";
+
+    // Every builder records snapshots of the same shape, so one renderer draws all strategies:
+    //   values:   current nums (the fast & slow approach sets checked indices to 0)
+    //   nodes:    per index "" | "visited" | "active" | "good" | "bad" | "checked"
+    //   edges:    [[from, to]] jumps to highlight
+    //   cycle:    { indices, valid } the cycle found, or null
+    //   pointers: [{ index, label }] next to the nodes
+    function recorder(input) {
+        const values = [...input];
+        const steps = [];
+        const log = [];
+        const record = (counter, fields) => steps.push({
+            values: [...values], log: [...log], counter,
+            nodes: Array(values.length).fill(""), edges: [], cycle: null, pointers: [],
+            stats: ["–", "–", "–"], color: null, found: null,
+            ...fields
+        });
+        return { values, steps, log, record };
+    }
+
+    // A walk with a visited set from every start, mirrors solution/CircularArrayLoopBruteforce.kt.
+    function buildBruteforceSteps(input) {
+        const { values, steps, log, record } = recorder(input);
+        const n = values.length;
+        let jumps = 0;
+
+        record(jumps, { message: `n = ${n}: start a walk from every index and remember the visited indices.` });
+
+        for (let start = 0; start < n; start++) {
+            const forward = values[start] > 0;
+            const visited = [];
+            const path = [];
+            let cur = start;
+            const nodesFor = active => values.map((_, i) => i === active ? "active" : visited.includes(i) ? "visited" : "");
+            record(jumps, {
+                stats: [start, direction(values[start]), "{ }"], color: "var(--accent)",
+                nodes: nodesFor(start), pointers: [{ index: start, label: "start" }],
+                message: `Start at index ${start}: nums[${start}] = ${values[start]}, so this walk must keep jumping ${direction(values[start])}.`
+            });
+
+            let stopped = false;
+            while (!visited.includes(cur)) {
+                if ((values[cur] > 0) !== forward) {
+                    log.push(`Start ${start}: direction changes at index ${cur}`);
+                    record(jumps, {
+                        stats: [start, direction(values[start]), `{ ${visited.join(", ")} }`], color: "var(--bad)",
+                        nodes: values.map((_, i) => i === cur ? "bad" : visited.includes(i) ? "visited" : ""),
+                        edges: [...path], pointers: [{ index: cur, label: "current" }],
+                        message: `nums[${cur}] = ${values[cur]} jumps ${direction(values[cur])}: the direction changes, so try the next start.`
+                    });
+                    stopped = true;
+                    break;
+                }
+                visited.push(cur);
+                const next = nextOf(values, cur);
+                jumps++;
+                if (next === cur) {
+                    log.push(`Start ${start}: index ${cur} jumps to itself`);
+                    record(jumps, {
+                        stats: [start, direction(values[start]), `{ ${visited.join(", ")} }`], color: "var(--bad)",
+                        nodes: values.map((_, i) => i === cur ? "bad" : visited.includes(i) ? "visited" : ""),
+                        edges: [...path, [cur, cur]], pointers: [{ index: cur, label: "current" }],
+                        message: `(${cur} + ${values[cur]}) mod ${n} = ${cur}: a self-loop, cycles must be longer than 1. Try the next start.`
+                    });
+                    stopped = true;
+                    break;
+                }
+                path.push([cur, next]);
+                const seen = visited.includes(next);
+                record(jumps, {
+                    stats: [start, direction(values[start]), `{ ${visited.join(", ")} }`], color: "var(--cursor)",
+                    nodes: nodesFor(next), edges: [...path], pointers: [{ index: next, label: "current" }],
+                    message: `Jump from ${cur} by ${values[cur]} to (${cur} + ${values[cur]}) mod ${n} = ${next}` +
+                        (seen ? `, which was already visited.` : ".")
+                });
+                cur = next;
+            }
+
+            if (!stopped) {
+                const indices = visited.slice(visited.indexOf(cur));
+                log.push(`Start ${start}: back at index ${cur}, cycle ${indices.join(" → ")} → ${cur}`);
+                record(jumps, {
+                    stats: [start, direction(values[start]), `{ ${visited.join(", ")} }`], color: "var(--good)",
+                    nodes: values.map((_, i) => indices.includes(i) ? "good" : visited.includes(i) ? "visited" : ""),
+                    edges: [...path], cycle: { indices, valid: true }, found: true,
+                    message: `Back at index ${cur}: the cycle ${indices.join(" → ")} → ${cur} has length ${indices.length} and jumps only ${direction(values[start])} → true.`
+                });
+                return steps;
+            }
+        }
+
+        record(jumps, {
+            stats: ["done", "–", "–"], color: "var(--bad)", found: false,
+            message: `No start leads to a cycle of length > 1 in one direction → false.`
+        });
+        return steps;
+    }
+
+    // Floyd's fast and slow pointers, then check the cycle, mirrors solution/CircularArrayLoopFastSlow.kt.
+    function buildFastSlowSteps(input) {
+        const { values, steps, log, record } = recorder(input);
+        const n = values.length;
+        const next = i => nextOf(values, i);
+        let jumps = 0;
+        const nodesFor = (highlight = {}) => values.map((v, i) => highlight[i] || (v === 0 ? "checked" : ""));
+        const pointersFor = (slow, fast) => slow === fast
+            ? [{ index: slow, label: "slow = fast" }]
+            : [{ index: slow, label: "slow" }, { index: fast, label: "fast" }];
+
+        record(jumps, { message: `n = ${n}: from every index that isn't checked yet, let a slow and a fast pointer find the cycle the walk ends in.` });
+
+        for (let start = 0; start < n; start++) {
+            if (values[start] === 0) {
+                record(jumps, {
+                    stats: [start, "–", "–"], color: "var(--muted)",
+                    nodes: nodesFor({ [start]: "active" }),
+                    message: `nums[${start}] = 0: already checked, skip it.`
+                });
+                continue;
+            }
+
+            // step 1: find cycle
+            let slow = next(start);
+            let fast = next(next(start));
+            jumps += 3;
+            record(jumps, {
+                stats: [start, slow, fast], color: "var(--accent)",
+                nodes: nodesFor({ [start]: "active" }), pointers: [{ index: start, label: "start" }, ...pointersFor(slow, fast)],
+                message: `Start at ${start}: slow moves 1 step to ${slow}, fast moves 2 steps to ${fast}` +
+                    (slow === fast ? `: they meet right away, so ${slow} is on a cycle.` : ".")
+            });
+            while (slow !== fast) {
+                slow = next(slow);
+                fast = next(next(fast));
+                jumps += 3;
+                record(jumps, {
+                    stats: [start, slow, fast], color: "var(--cursor)",
+                    nodes: nodesFor({ [start]: "visited" }), pointers: pointersFor(slow, fast),
+                    message: slow === fast
+                        ? `slow → ${slow}, fast → ${fast}: they meet, so ${slow} is on a cycle.`
+                        : `slow → ${slow}, fast → ${fast}.`
+                });
+            }
+            // step 2: check validity, one round over the cycle
+            const indices = [slow];
+            for (let i = next(slow); i !== slow; i = next(i)) {
+                indices.push(i);
+            }
+            let reason = null;
+            if (indices.length === 1) {
+                reason = `index ${slow} jumps to itself, cycles must be longer than 1`;
+            } else {
+                const bad = indices.find(i => (values[i] > 0) !== (values[slow] > 0));
+                if (bad !== undefined) {
+                    reason = `nums[${slow}] = ${values[slow]} and nums[${bad}] = ${values[bad]} jump in different directions`;
+                }
+            }
+            jumps += indices.length;
+            const cycleEdges = indices.map((i, k) => [i, indices[(k + 1) % indices.length]]);
+            const highlight = Object.fromEntries(indices.map(i => [i, reason ? "bad" : "good"]));
+
+            if (reason === null) {
+                log.push(`Start ${start}: valid cycle ${indices.join(" → ")} → ${slow}`);
+                record(jumps, {
+                    stats: [start, slow, fast], color: "var(--good)",
+                    nodes: nodesFor(highlight), edges: cycleEdges, cycle: { indices, valid: true }, found: true,
+                    pointers: pointersFor(slow, fast),
+                    message: `Walk once around the cycle ${indices.join(" → ")} → ${slow}: length ${indices.length}, all ${direction(values[slow])} → true.`
+                });
+                return steps;
+            }
+
+            record(jumps, {
+                stats: [start, slow, fast], color: "var(--bad)",
+                nodes: nodesFor(highlight), edges: cycleEdges, cycle: { indices, valid: false },
+                pointers: pointersFor(slow, fast),
+                message: `Walk once around the cycle ${indices.join(" → ")}${indices.length > 1 ? ` → ${slow}` : ""}: invalid, ${reason}.`
+            });
+
+            // step 3: set every index on the walk from start to 0
+            const marked = [];
+            let cur = start;
+            while (values[cur] !== 0) {
+                const following = next(cur);
+                values[cur] = 0;
+                marked.push(cur);
+                cur = following;
+            }
+            log.push(`Start ${start}: invalid cycle, set ${marked.join(", ")} to 0`);
+            record(jumps, {
+                stats: [start, "–", "–"], color: "var(--muted)",
+                nodes: nodesFor(),
+                message: `Every index on the walk from ${start} ends in this invalid cycle: set ${marked.join(", ")} to 0, so they are skipped from now on.`
+            });
+        }
+
+        record(jumps, {
+            stats: ["done", "–", "–"], color: "var(--bad)", found: false, nodes: nodesFor(),
+            message: "Every index is checked and no cycle was valid → false."
+        });
+        return steps;
+    }
+
+    const STRATEGIES = {
+        bruteforce: {
+            build: buildBruteforceSteps,
+            labels: ["Start", "Direction", "Visited"],
+            counter: "Jumps",
+            description: `Strategy shown (<code>solution/CircularArrayLoopBruteforce.kt</code>): walk from
+                <strong>every start</strong> with a visited set, stop at a direction change or a self-loop.
+                O(n²) time, O(n) space.`
+        },
+        fastSlow: {
+            build: buildFastSlowSteps,
+            labels: ["Start", "Slow", "Fast"],
+            counter: "Jumps",
+            description: `Strategy shown (<code>solution/CircularArrayLoopFastSlow.kt</code>): a
+                <strong>slow</strong> and a <strong>fast pointer</strong> find the cycle a walk ends in, one round
+                checks it, and the indices of an invalid walk are set to 0. O(n) time, O(1) extra space.`
+        }
+    };
+
+    // Cross-checks: each tab is checked against the other approach.
+    function circularArrayLoopBruteforce(input) {
+        const n = input.length;
+        for (let start = 0; start < n; start++) {
+            const visited = new Set();
+            let cur = start;
+            let stopped = false;
+            while (!visited.has(cur)) {
+                if ((input[cur] > 0) !== (input[start] > 0)) {
+                    stopped = true;
+                    break;
+                }
+                visited.add(cur);
+                const next = nextOf(input, cur);
+                if (next === cur) {
+                    stopped = true;
+                    break;
+                }
+                cur = next;
+            }
+            if (!stopped) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function circularArrayLoopFastSlow(input) {
+        const values = [...input];
+        const next = i => nextOf(values, i);
+        for (let start = 0; start < values.length; start++) {
+            if (values[start] === 0) {
+                continue;
+            }
+            let slow = next(start);
+            let fast = next(next(start));
+            while (slow !== fast) {
+                slow = next(slow);
+                fast = next(next(fast));
+            }
+            let valid = next(slow) !== slow;
+            for (let i = next(slow); valid && i !== slow; i = next(i)) {
+                valid = (values[i] > 0) === (values[slow] > 0);
+            }
+            if (valid) {
+                return true;
+            }
+            for (let cur = start; values[cur] !== 0;) {
+                const following = next(cur);
+                values[cur] = 0;
+                cur = following;
+            }
+        }
+        return false;
+    }
+
+    function el(name, attrs = {}, content) {
+        const node = document.createElementNS(SVG_NS, name);
+        for (const [key, value] of Object.entries(attrs)) {
+            node.setAttribute(key, value);
+        }
+        if (content !== undefined) {
+            node.textContent = content;
+        }
+        return node;
+    }
+
+    function renderChart(step) {
+        const svg = document.getElementById("chart");
+        svg.replaceChildren();
+
+        const n = nums.length;
+        const angle = i => -Math.PI / 2 + 2 * Math.PI * i / n;
+        const pos = (i, r = RADIUS) => ({ x: CENTER.x + r * Math.cos(angle(i)), y: CENTER.y + r * Math.sin(angle(i)) });
+        const highlighted = new Set(step.edges.map(([a, b]) => `${a}-${b}`));
+        const cycleEdges = new Set();
+        if (step.cycle) {
+            step.cycle.indices.forEach((i, k) => cycleEdges.add(`${i}-${step.cycle.indices[(k + 1) % step.cycle.indices.length]}`));
+        }
+
+        // one arrowhead per color
+        const defs = el("defs");
+        for (const [id, color] of [["muted", "var(--muted)"], ["cursor", "var(--cursor)"], ["good", "var(--good)"], ["bad", "var(--bad)"]]) {
+            const marker = el("marker", { id: `arrow-${id}`, viewBox: "0 0 10 10", refX: 8, refY: 5, markerWidth: 6, markerHeight: 6, orient: "auto" });
+            marker.append(el("path", { d: "M0,0 L10,5 L0,10 z", fill: color }));
+            defs.append(marker);
+        }
+        svg.append(defs);
+
+        // jumps of the original array: the graph stays the same while indices are checked
+        nums.forEach((value, i) => {
+            const to = nextOf(nums, i);
+            const key = `${i}-${to}`;
+            const kind = cycleEdges.has(key) ? (step.cycle.valid ? "good" : "bad") : highlighted.has(key) ? "cursor" : "muted";
+            const color = `var(--${kind})`;
+            const width = kind === "muted" ? 1.5 : 3;
+            const opacity = kind === "muted" ? (step.values[i] === 0 ? 0.25 : 0.6) : 1;
+            if (to === i) {
+                // self-loop: a small loop outside the node
+                const outer = pos(i, RADIUS + NODE_R + 36);
+                const a = angle(i);
+                const side = { x: -Math.sin(a) * 11, y: Math.cos(a) * 11 };
+                const p1 = pos(i, RADIUS + NODE_R);
+                svg.append(el("path", {
+                    d: `M${p1.x + side.x},${p1.y + side.y} C${outer.x + side.x * 2.2},${outer.y + side.y * 2.2} ${outer.x - side.x * 2.2},${outer.y - side.y * 2.2} ${p1.x - side.x},${p1.y - side.y}`,
+                    fill: "none", stroke: color, "stroke-width": width, opacity, "marker-end": `url(#arrow-${kind})`
+                }));
+                return;
+            }
+            const a = pos(i);
+            const b = pos(to);
+            const dx = b.x - a.x;
+            const dy = b.y - a.y;
+            const length = Math.hypot(dx, dy);
+            const ux = dx / length;
+            const uy = dy / length;
+            // bend every edge to its left, so i -> j and j -> i don't overlap
+            const bend = Math.min(40, length * 0.18);
+            const control = { x: (a.x + b.x) / 2 + uy * bend, y: (a.y + b.y) / 2 - ux * bend };
+            const start = shorten(a, control, NODE_R + 2);
+            const end = shorten(b, control, NODE_R + 6);
+            svg.append(el("path", {
+                d: `M${start.x},${start.y} Q${control.x},${control.y} ${end.x},${end.y}`,
+                fill: "none", stroke: color, "stroke-width": width, opacity, "marker-end": `url(#arrow-${kind})`
+            }));
+        });
+
+        // nodes: fill shows the direction, the border the state in this step
+        nums.forEach((original, i) => {
+            const { x, y } = pos(i);
+            const value = step.values[i];
+            const state = step.nodes[i];
+            const dirColor = original > 0 ? "var(--forward)" : "var(--backward)";
+            const stroke = { active: "var(--cursor)", good: "var(--good)", bad: "var(--bad)" }[state] || dirColor;
+            const checked = value === 0;
+            svg.append(el("circle", {
+                cx: x, cy: y, r: NODE_R, fill: dirColor, "fill-opacity": state === "visited" ? 0.35 : 0.15,
+                stroke, "stroke-width": ["active", "good", "bad"].includes(state) ? 4 : 2, opacity: checked ? 0.4 : 1
+            }));
+            svg.append(el("text", {
+                x, y: y + 6, "text-anchor": "middle", "font-size": 17, "font-weight": 700, fill: "var(--text)", opacity: checked ? 0.6 : 1
+            }, value));
+            const label = pos(i, RADIUS - NODE_R - 14);
+            svg.append(el("text", { x: label.x, y: label.y + 4, "text-anchor": "middle", "font-size": 11, fill: "var(--muted)" }, i));
+        });
+
+        // pointers outside the circle; several on one index are stacked
+        const byIndex = new Map();
+        for (const { index, label } of step.pointers) {
+            byIndex.set(index, [...(byIndex.get(index) || []), label]);
+        }
+        for (const [index, labels] of byIndex) {
+            const p = pos(index, RADIUS + NODE_R + 50);
+            labels.forEach((label, k) => {
+                svg.append(el("text", {
+                    x: p.x, y: p.y + 4 + k * 15, "text-anchor": "middle", "font-size": 13, "font-weight": 700, fill: "var(--cursor)"
+                }, label));
+            });
+        }
+    }
+
+    // the point on the line from `from` towards `to`, `by` away from `from`
+    function shorten(from, to, by) {
+        const dx = to.x - from.x;
+        const dy = to.y - from.y;
+        const length = Math.hypot(dx, dy) || 1;
+        return { x: from.x + dx / length * by, y: from.y + dy / length * by };
+    }
+
+    function render() {
+        const step = steps[current];
+        const isDone = current === steps.length - 1;
+        const config = STRATEGIES[strategy];
+
+        renderChart(step);
+
+        config.labels.forEach((label, i) => {
+            document.getElementById(`label${i}`).textContent = label;
+            document.getElementById(`stat${i}`).textContent = step.stats[i];
+        });
+        document.getElementById("counterLabel").textContent = config.counter;
+        document.getElementById("counter").textContent = step.counter;
+
+        const message = document.getElementById("message");
+        message.textContent = step.message;
+        message.style.borderLeftColor = step.color || "";
+
+        const [checkName, check] = strategy === "fastSlow"
+            ? ["bruteforce", circularArrayLoopBruteforce]
+            : ["fast & slow", circularArrayLoopFastSlow];
+        const expected = check(nums);
+        document.getElementById("result").textContent = isDone
+            ? `Result = ${step.found} ${step.found === expected ? "✓" : "✗"} (${checkName} cross-check: ${expected})`
+            : "";
+
+        const list = document.getElementById("log");
+        list.replaceChildren(...step.log.map(entry => {
+            const item = document.createElement("li");
+            item.textContent = entry;
+            return item;
+        }));
+        document.getElementById("noLog").style.display = step.log.length ? "none" : "block";
+
+        document.getElementById("reset").disabled = current === 0;
+        document.getElementById("back").disabled = current === 0;
+        document.getElementById("next").disabled = isDone;
+    }
+
+    // rebuild the snapshots for the current input and strategy, start from the beginning
+    function rebuild() {
+        stop();
+        steps = STRATEGIES[strategy].build(nums);
+        current = 0;
+        render();
+    }
+
+    function load(newNums) {
+        nums = newNums;
+        document.getElementById("custom").value = nums.join(",");
+        document.getElementById("error").textContent = "";
+        rebuild();
+    }
+
+    function selectStrategy(name) {
+        strategy = STRATEGIES[name] ? name : "fastSlow";
+        document.querySelectorAll("[data-strategy]").forEach(tab => {
+            tab.setAttribute("aria-selected", tab.dataset.strategy === strategy);
+        });
+        document.getElementById("strategy").innerHTML = STRATEGIES[strategy].description;
+        try {
+            history.replaceState(null, "", `#${strategy}`);
+        } catch (e) {
+            // some browsers block history changes for pages opened from disk, the tab still works
+        }
+    }
+
+    function go(index) {
+        current = Math.max(0, Math.min(steps.length - 1, index));
+        render();
+    }
+
+    function play() {
+        if (current === steps.length - 1) {
+            current = 0;
+        }
+        document.getElementById("play").textContent = "⏸ Pause";
+        timer = setInterval(() => {
+            if (current >= steps.length - 1) {
+                stop();
+                return;
+            }
+            go(current + 1);
+        }, 800);
+    }
+
+    function stop() {
+        clearInterval(timer);
+        timer = null;
+        document.getElementById("play").textContent = "▶ Play";
+    }
+
+    function parseCustom(text) {
+        const values = text.split(/[\s,]+/).filter(Boolean).map(Number);
+        if (values.length === 0) {
+            throw new Error("Enter at least one number.");
+        }
+        if (values.length > 12) {
+            throw new Error("Keep it to 12 numbers or fewer so the circle stays readable.");
+        }
+        if (values.some(v => !Number.isInteger(v) || v === 0 || v < -1000 || v > 1000)) {
+            throw new Error("Numbers must be non-zero whole numbers between -1000 and 1000.");
+        }
+        return values;
+    }
+
+    document.querySelectorAll("[data-strategy]").forEach(tab => {
+        tab.addEventListener("click", () => {
+            selectStrategy(tab.dataset.strategy);
+            rebuild();
+        });
+    });
+
+    document.querySelectorAll("[data-example]").forEach(button => {
+        button.addEventListener("click", () => load(button.dataset.example.split(",").map(Number)));
+    });
+
+    document.getElementById("random").addEventListener("click", () => {
+        const length = 5 + Math.floor(Math.random() * 6);
+        load(Array.from({ length }, () => {
+            const step = 1 + Math.floor(Math.random() * 5);
+            return Math.random() < 0.6 ? step : -step;
+        }));
+    });
+
+    document.getElementById("load").addEventListener("click", () => {
+        try {
+            load(parseCustom(document.getElementById("custom").value));
+        } catch (e) {
+            document.getElementById("error").textContent = e.message;
+        }
+    });
+
+    document.getElementById("custom").addEventListener("keydown", e => {
+        if (e.key === "Enter") {
+            document.getElementById("load").click();
+        }
+    });
+
+    document.getElementById("reset").addEventListener("click", () => {
+        stop();
+        go(0);
+    });
+    document.getElementById("back").addEventListener("click", () => {
+        stop();
+        go(current - 1);
+    });
+    document.getElementById("next").addEventListener("click", () => {
+        stop();
+        go(current + 1);
+    });
+    document.getElementById("play").addEventListener("click", () => (timer ? stop() : play()));
+
+    document.addEventListener("keydown", e => {
+        if (e.target.tagName === "INPUT") {
+            return;
+        }
+        if (e.key === "ArrowRight") {
+            stop();
+            go(current + 1);
+        } else if (e.key === "ArrowLeft") {
+            stop();
+            go(current - 1);
+        } else if (e.key === "End") {
+            // without this, the browser also scrolls to the bottom of the page
+            e.preventDefault();
+            stop();
+            go(steps.length - 1);
+        } else if (e.key === " ") {
+            e.preventDefault();
+            timer ? stop() : play();
+        }
+    });
+
+    // the selected tab is kept in the URL hash, e.g. CircularArrayLoop.html#bruteforce
+    selectStrategy(location.hash.slice(1));
+    load([2, -1, 1, 2, 2]);
+</script>
+</body>
+</html>
