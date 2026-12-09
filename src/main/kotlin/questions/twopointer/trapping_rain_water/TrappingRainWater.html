@@ -1,0 +1,670 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trapping Rain Water</title>
+<link rel="icon" type="image/png" href="../../../../../../udemy.png">
+<link rel="stylesheet" href="../../visualizer.css">
+<style>
+    :root {
+        --bar: #6b7280;
+        --water: #0ea5e9;
+        --left: #3b6fd8;
+        --right: #db2777;
+        --counter: var(--water);
+    }
+
+    @media (prefers-color-scheme: dark) {
+        :root {
+            --bar: #9aa0a8;
+            --water: #38bdf8;
+            --left: #6d9bff;
+            --right: #f472b6;
+        }
+    }
+
+    .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 16px;
+        justify-content: center;
+        margin-top: 8px;
+        font-size: 0.9rem;
+    }
+
+    .legend span::before {
+        content: "";
+        display: inline-block;
+        width: 12px;
+        height: 12px;
+        border-radius: 3px;
+        margin-right: 6px;
+        vertical-align: -1px;
+        background: var(--swatch);
+    }
+</style>
+</head>
+<body>
+<main>
+    <h1>Compute how much rain water an elevation map traps</h1>
+    <div class="card">
+        <p>
+            Given <code>n</code> non-negative integers representing an elevation map where the width of each bar is 1,
+            compute how much water it can trap after raining.
+        </p>
+    </div>
+
+    <div class="tabs" role="tablist">
+        <button class="tab" role="tab" data-strategy="bruteforce">Bruteforce</button>
+        <button class="tab" role="tab" data-strategy="maxArrays">Max arrays</button>
+        <button class="tab" role="tab" data-strategy="twoPointers">Two pointers</button>
+    </div>
+    <p class="subtitle" id="strategy"></p>
+
+    <div class="card">
+        <div class="row">
+            <button data-example="0,1,0,2,1,0,1,3,2,1,2,1">Example 1</button>
+            <button data-example="4,2,0,3,2,5">Example 2</button>
+            <button id="random">Random</button>
+            <input id="custom" placeholder="Custom heights, e.g. 3,0,2,0,4">
+            <button id="load">Load</button>
+        </div>
+        <div class="error" id="error"></div>
+    </div>
+
+    <div class="card">
+        <svg id="chart" viewBox="0 0 800 350" role="img" aria-label="Elevation map with trapped water"></svg>
+        <div class="legend" id="legend">
+            <span style="--swatch: var(--bar)">bar</span>
+            <span style="--swatch: var(--water)">trapped water</span>
+            <span style="--swatch: var(--left)">max on the left</span>
+            <span style="--swatch: var(--right)">max on the right</span>
+        </div>
+        <div class="row controls">
+            <button id="reset" title="Reset">⏮ Reset</button>
+            <button id="back" title="Back (←)">◀ Back</button>
+            <button id="play" class="primary" title="Play / Pause (Space)">▶ Play</button>
+            <button id="next" title="Next (→)">Next ▶</button>
+        </div>
+        <p class="muted hint">
+            Keyboard: <kbd>←</kbd> <kbd>→</kbd> step, <kbd>Space</kbd> play / pause, <kbd>End</kbd> last step
+        </p>
+    </div>
+
+    <div class="card">
+        <div class="grid">
+            <div class="stat">
+                <div class="label" id="label0"></div>
+                <div class="value" id="stat0">–</div>
+            </div>
+            <div class="stat">
+                <div class="label" id="label1"></div>
+                <div class="value" id="stat1">–</div>
+            </div>
+            <div class="stat">
+                <div class="label" id="label2"></div>
+                <div class="value" id="stat2">–</div>
+            </div>
+            <div class="stat">
+                <div class="label" id="counterLabel">Trapped water</div>
+                <div class="value counter" id="counter">0</div>
+            </div>
+        </div>
+        <div class="message" id="message"></div>
+        <div class="result" id="result"></div>
+        <div style="margin-top: 12px">
+            <strong>Log</strong>
+            <ol id="log"></ol>
+            <div class="muted" id="noLog">Nothing done yet.</div>
+        </div>
+    </div>
+</main>
+
+<script>
+    const SVG_NS = "http://www.w3.org/2000/svg";
+    const W = 800;
+    const BASE_Y = 230;     // ground line of the bars
+    const MAX_BAR = 190;    // pixel height of the highest bar
+
+    let height = [];
+    let strategy = "twoPointers";
+    let steps = [];     // snapshot after each step, steps[0] = before the first action
+    let current = 0;
+    let timer = null;
+
+    // Every builder records snapshots of the same shape, so one renderer draws all strategies:
+    //   water:    per index the trapped water, null while not computed yet
+    //   bars:     per index "active" | "left" | "right" | "done" | "faded" | ""
+    //   levels:   [{ from, to, level, color }] dashed lines, e.g. the max on one side
+    //   pointers: [{ index, label }] under the bars
+    //   rows:     { leftMax, rightMax } number rows under the chart (max arrays), entries null while unknown
+    function recorder(input) {
+        const n = input.length;
+        const water = Array(n).fill(null);
+        const steps = [];
+        const log = [];
+        const total = () => water.reduce((sum, w) => sum + (w || 0), 0);
+        const record = fields => steps.push({
+            water: [...water], log: [...log], counter: total(),
+            bars: Array(n).fill(""), levels: [], pointers: [], rows: null,
+            stats: ["–", "–", "–"], color: null,
+            ...fields
+        });
+        return { n, water, steps, log, record, total };
+    }
+
+    // Scan both sides of every bar, mirrors solution/TrappingRainWaterBruteforce.kt.
+    function buildBruteforceSteps(input) {
+        const { n, water, steps, log, record, total } = recorder(input);
+
+        record({
+            message: n <= 2
+                ? `n = ${n}: there is no bar with a wall on both sides, so no water.`
+                : "The first and the last bar have no wall on one side. For every bar in between, find the highest bar on its left and on its right."
+        });
+        if (n <= 2) {
+            return steps;
+        }
+        water[0] = 0;
+        water[n - 1] = 0;
+
+        for (let index = 1; index < n - 1; index++) {
+            let leftIndex = 0;
+            for (let i = 1; i < index; i++) {
+                if (input[i] > input[leftIndex]) {
+                    leftIndex = i;
+                }
+            }
+            let rightIndex = index + 1;
+            for (let i = index + 2; i < n; i++) {
+                if (input[i] > input[rightIndex]) {
+                    rightIndex = i;
+                }
+            }
+            const leftMax = input[leftIndex];
+            const rightMax = input[rightIndex];
+            const level = Math.min(leftMax, rightMax);
+            const bars = input.map((_, i) => i === index ? "active" : i === leftIndex ? "left" : i === rightIndex ? "right" : "");
+            const levels = [
+                { from: 0, to: index - 1, level: leftMax, color: "var(--left)" },
+                { from: index + 1, to: n - 1, level: rightMax, color: "var(--right)" }
+            ];
+            record({
+                stats: [index, leftMax, rightMax], color: "var(--cursor)", bars, levels,
+                pointers: [{ index, label: "index" }],
+                message: `Bar ${index} (height ${input[index]}): scan the left, leftMax = ${leftMax}, and the right, rightMax = ${rightMax}. The water can rise to the lower one, ${level}.`
+            });
+
+            water[index] = Math.max(0, level - input[index]);
+            log.push(`Bar ${index}: min(${leftMax}, ${rightMax}) − ${input[index]} → ${water[index]}`);
+            record({
+                stats: [index, leftMax, rightMax], color: "var(--water)", bars, levels,
+                pointers: [{ index, label: "index" }],
+                message: water[index] > 0
+                    ? `min(${leftMax}, ${rightMax}) − ${input[index]} = ${water[index]} units above bar ${index}. Total: ${total()}.`
+                    : `The bar is at least as high as ${level}: no water above bar ${index}.`
+            });
+        }
+
+        record({
+            stats: ["done", "–", "–"], color: "var(--good)",
+            bars: Array(n).fill("done"),
+            message: `Done: ${total()} units of water, after scanning both sides of ${n - 2} bars.`
+        });
+        return steps;
+    }
+
+    // Precompute the max on each side in two passes, mirrors solution/TrappingRainWaterMaxArrays.kt.
+    function buildMaxArraysSteps(input) {
+        const { n, water, steps, log, record, total } = recorder(input);
+        const leftMax = Array(n).fill(null);
+        const rightMax = Array(n).fill(null);
+        const rows = () => ({ leftMax: [...leftMax], rightMax: [...rightMax] });
+
+        record({
+            rows: rows(),
+            message: n <= 2
+                ? `n = ${n}: there is no bar with a wall on both sides, so no water.`
+                : "Pass 1 fills leftMax from the left, pass 2 fills rightMax from the right, pass 3 computes the water."
+        });
+        if (n <= 2) {
+            return steps;
+        }
+
+        for (let i = 0; i < n; i++) {
+            leftMax[i] = i === 0 ? 0 : Math.max(leftMax[i - 1], input[i - 1]);
+            record({
+                stats: ["1 · leftMax", i, leftMax[i]], color: "var(--left)", rows: rows(),
+                bars: input.map((_, j) => j === i ? "active" : j < i ? "" : "faded"),
+                levels: i > 0 ? [{ from: 0, to: i - 1, level: leftMax[i], color: "var(--left)" }] : [],
+                pointers: [{ index: i, label: "i" }],
+                message: i === 0
+                    ? "leftMax[0] = 0: nothing on the left of the first bar."
+                    : `leftMax[${i}] = max(leftMax[${i - 1}] = ${leftMax[i - 1]}, height[${i - 1}] = ${input[i - 1]}) = ${leftMax[i]}.`
+            });
+        }
+        log.push(`Pass 1: leftMax = [${leftMax.join(", ")}]`);
+
+        for (let i = n - 1; i >= 0; i--) {
+            rightMax[i] = i === n - 1 ? 0 : Math.max(rightMax[i + 1], input[i + 1]);
+            record({
+                stats: ["2 · rightMax", i, rightMax[i]], color: "var(--right)", rows: rows(),
+                bars: input.map((_, j) => j === i ? "active" : j > i ? "" : "faded"),
+                levels: i < n - 1 ? [{ from: i + 1, to: n - 1, level: rightMax[i], color: "var(--right)" }] : [],
+                pointers: [{ index: i, label: "i" }],
+                message: i === n - 1
+                    ? `rightMax[${n - 1}] = 0: nothing on the right of the last bar.`
+                    : `rightMax[${i}] = max(rightMax[${i + 1}] = ${rightMax[i + 1]}, height[${i + 1}] = ${input[i + 1]}) = ${rightMax[i]}.`
+            });
+        }
+        log.push(`Pass 2: rightMax = [${rightMax.join(", ")}]`);
+
+        water[0] = 0;
+        water[n - 1] = 0;
+        for (let i = 1; i < n - 1; i++) {
+            const level = Math.min(leftMax[i], rightMax[i]);
+            water[i] = Math.max(0, level - input[i]);
+            record({
+                stats: ["3 · water", i, water[i]], color: "var(--water)", rows: rows(),
+                bars: input.map((_, j) => j === i ? "active" : ""),
+                levels: [{ from: i, to: i, level, color: "var(--water)" }],
+                pointers: [{ index: i, label: "i" }],
+                message: `min(leftMax ${leftMax[i]}, rightMax ${rightMax[i]}) − ${input[i]} = ${water[i]}. Total: ${total()}.`
+            });
+        }
+        log.push(`Pass 3: water = [${water.join(", ")}] → ${total()}`);
+
+        record({
+            stats: ["done", "–", "–"], color: "var(--good)", rows: rows(),
+            bars: Array(n).fill("done"),
+            message: `Done: ${total()} units of water in three passes.`
+        });
+        return steps;
+    }
+
+    // Converging pointers, each with its running max, mirrors solution/TrappingRainWaterTwoPointers.kt.
+    function buildTwoPointersSteps(input) {
+        const { n, water, steps, log, record, total } = recorder(input);
+        let left = 0;
+        let right = n - 1;
+        let maxLeft = 0;
+        let maxRight = 0;
+        const levelsFor = () => [
+            ...(left > 0 ? [{ from: 0, to: left, level: maxLeft, color: "var(--left)" }] : []),
+            ...(right < n - 1 ? [{ from: right, to: n - 1, level: maxRight, color: "var(--right)" }] : [])
+        ];
+        const pointersFor = () => left === right
+            ? [{ index: left, label: "left = right" }]
+            : [{ index: left, label: "left" }, { index: right, label: "right" }];
+
+        record({
+            stats: [n > 0 ? `${left} · ${right}` : "–", maxLeft, maxRight],
+            pointers: n > 2 ? pointersFor() : [],
+            message: n <= 2
+                ? `n = ${n}: there is no bar with a wall on both sides, so no water.`
+                : `Start with left = 0, right = ${n - 1}, maxLeft = maxRight = 0. Always move the side with the lower bar.`
+        });
+        if (n <= 2) {
+            return steps;
+        }
+
+        while (left < right) {
+            const processed = input[left] < input[right] ? left : right;
+            let message;
+            if (input[left] < input[right]) {
+                maxLeft = Math.max(maxLeft, input[left]);
+                water[left] = maxLeft - input[left];
+                message = `height[left] ${input[left]} < height[right] ${input[right]}: the right side has a bar at least as high, so bar ${left} only depends on maxLeft = ${maxLeft}. Water ${water[left]}, then left moves on.`;
+                log.push(`left ${left}: maxLeft ${maxLeft} − ${input[left]} → ${water[left]}`);
+                left++;
+            } else {
+                maxRight = Math.max(maxRight, input[right]);
+                water[right] = maxRight - input[right];
+                message = `height[left] ${input[left]} ≥ height[right] ${input[right]}: the left side has a bar at least as high, so bar ${right} only depends on maxRight = ${maxRight}. Water ${water[right]}, then right moves on.`;
+                log.push(`right ${right}: maxRight ${maxRight} − ${input[right]} → ${water[right]}`);
+                right--;
+            }
+            record({
+                stats: [`${left} · ${right}`, maxLeft, maxRight], color: processed === left - 1 ? "var(--left)" : "var(--right)",
+                bars: input.map((_, i) => i === processed ? "active" : i < left || i > right ? "done" : ""),
+                levels: levelsFor(), pointers: pointersFor(), message
+            });
+        }
+
+        water[left] = 0;
+        record({
+            stats: [`${left} · ${right}`, maxLeft, maxRight], color: "var(--good)",
+            bars: Array(n).fill("done"), levels: levelsFor(),
+            message: `left = right = ${left}: the pointers meet at a highest bar, which holds no water. Done: ${total()} units in one pass.`
+        });
+        return steps;
+    }
+
+    const STRATEGIES = {
+        bruteforce: {
+            build: buildBruteforceSteps,
+            labels: ["Index", "leftMax", "rightMax"],
+            description: `Strategy shown (<code>solution/TrappingRainWaterBruteforce.kt</code>): for every bar,
+                <strong>scan both sides</strong> for the highest bar; the water rises to the lower of the two.
+                O(n²) time, O(1) space.`
+        },
+        maxArrays: {
+            build: buildMaxArraysSteps,
+            labels: ["Pass", "i", "Value"],
+            description: `Strategy shown (<code>solution/TrappingRainWaterMaxArrays.kt</code>): precompute
+                <strong style="color: var(--left)">leftMax</strong> and
+                <strong style="color: var(--right)">rightMax</strong> for every index, then add up the water.
+                O(n) time, O(n) space.`
+        },
+        twoPointers: {
+            build: buildTwoPointersSteps,
+            labels: ["left · right", "maxLeft", "maxRight"],
+            description: `Strategy shown (<code>solution/TrappingRainWaterTwoPointers.kt</code>):
+                <strong>converging pointers</strong> with a running max each; the side with the lower bar can be
+                finalized. O(n) time, O(1) space.`
+        }
+    };
+
+    // Cross-checks: the two pointers tab is checked against the max arrays, the others against two pointers.
+    function trapMaxArrays(input) {
+        const n = input.length;
+        const leftMax = Array(n).fill(0);
+        const rightMax = Array(n).fill(0);
+        for (let i = 1; i < n; i++) {
+            leftMax[i] = Math.max(leftMax[i - 1], input[i - 1]);
+        }
+        for (let i = n - 2; i >= 0; i--) {
+            rightMax[i] = Math.max(rightMax[i + 1], input[i + 1]);
+        }
+        let total = 0;
+        for (let i = 1; i < n - 1; i++) {
+            total += Math.max(0, Math.min(leftMax[i], rightMax[i]) - input[i]);
+        }
+        return total;
+    }
+
+    function trapTwoPointers(input) {
+        let left = 0;
+        let right = input.length - 1;
+        let maxLeft = 0;
+        let maxRight = 0;
+        let total = 0;
+        while (left < right) {
+            if (input[left] < input[right]) {
+                maxLeft = Math.max(maxLeft, input[left]);
+                total += maxLeft - input[left];
+                left++;
+            } else {
+                maxRight = Math.max(maxRight, input[right]);
+                total += maxRight - input[right];
+                right--;
+            }
+        }
+        return total;
+    }
+
+    function el(name, attrs = {}, content) {
+        const node = document.createElementNS(SVG_NS, name);
+        for (const [key, value] of Object.entries(attrs)) {
+            node.setAttribute(key, value);
+        }
+        if (content !== undefined) {
+            node.textContent = content;
+        }
+        return node;
+    }
+
+    function renderChart(step) {
+        const svg = document.getElementById("chart");
+        svg.replaceChildren();
+
+        const n = height.length;
+        const bw = Math.min(56, 720 / n);
+        const left = (W - n * bw) / 2;
+        const x = i => left + i * bw;              // left edge of bar i
+        const cx = i => x(i) + bw / 2;             // center of bar i
+        const unit = MAX_BAR / Math.max(1, ...height);
+        const y = level => BASE_Y - level * unit;
+        const fontSize = Math.min(13, bw * 0.45);
+
+        // water first, so the bars and lines are drawn on top of it
+        step.water.forEach((w, i) => {
+            if (w) {
+                svg.append(el("rect", {
+                    x: x(i), y: y(height[i] + w), width: bw, height: w * unit,
+                    fill: "var(--water)", "fill-opacity": 0.45
+                }));
+                svg.append(el("text", {
+                    x: cx(i), y: y(height[i] + w / 2) + 4, "text-anchor": "middle", "font-size": fontSize, "font-weight": 700, fill: "var(--text)"
+                }, w));
+            }
+        });
+
+        // bars: the border shows the state in this step
+        height.forEach((h, i) => {
+            const state = step.bars[i];
+            const stroke = { active: "var(--cursor)", left: "var(--left)", right: "var(--right)", done: "var(--good)" }[state] || "var(--bar)";
+            svg.append(el("rect", {
+                x: x(i) + 2, y: y(h), width: bw - 4, height: Math.max(h * unit, 1), rx: 2,
+                fill: "var(--bar)", "fill-opacity": state === "faded" ? 0.2 : 0.55,
+                stroke, "stroke-width": ["active", "left", "right"].includes(state) ? 3 : 1.5
+            }));
+            svg.append(el("text", {
+                x: cx(i), y: BASE_Y + 17, "text-anchor": "middle", "font-size": fontSize, "font-weight": 600, fill: "var(--text)"
+            }, h));
+            svg.append(el("text", {
+                x: cx(i), y: BASE_Y + 33, "text-anchor": "middle", "font-size": 11, fill: "var(--muted)"
+            }, i));
+        });
+        // row labels: heights above the index row
+        svg.append(el("text", { x: left - 10, y: BASE_Y + 17, "text-anchor": "end", "font-size": 12, "font-weight": 700, fill: "var(--text)" }, "height"));
+        svg.append(el("text", { x: left - 10, y: BASE_Y + 33, "text-anchor": "end", "font-size": 11, fill: "var(--muted)" }, "index"));
+        svg.append(el("line", { x1: left - 6, x2: x(n) + 6, y1: BASE_Y, y2: BASE_Y, stroke: "var(--border)", "stroke-width": 2 }));
+
+        // dashed level lines, e.g. the max on one side
+        for (const { from, to, level, color } of step.levels) {
+            svg.append(el("line", {
+                x1: x(from), x2: x(to + 1), y1: y(level), y2: y(level),
+                stroke: color, "stroke-width": 2.5, "stroke-dasharray": "6 4"
+            }));
+        }
+
+        // pointers under the index labels
+        for (const { index, label } of step.pointers) {
+            if (index >= 0 && index < n) {
+                svg.append(el("text", {
+                    x: cx(index), y: BASE_Y + 51, "text-anchor": "middle", "font-size": 12, "font-weight": 700, fill: "var(--cursor)"
+                }, `▲ ${label}`));
+            }
+        }
+
+        // number rows of the max arrays
+        if (step.rows) {
+            [["leftMax", step.rows.leftMax, "var(--left)", BASE_Y + 80], ["rightMax", step.rows.rightMax, "var(--right)", BASE_Y + 102]].forEach(([name, values, color, rowY]) => {
+                svg.append(el("text", { x: left - 10, y: rowY, "text-anchor": "end", "font-size": 12, "font-weight": 700, fill: color }, name));
+                values.forEach((value, i) => {
+                    svg.append(el("text", {
+                        x: cx(i), y: rowY, "text-anchor": "middle", "font-size": fontSize, "font-weight": 600, fill: value === null ? "var(--muted)" : color
+                    }, value === null ? "·" : value));
+                });
+            });
+        }
+    }
+
+    function render() {
+        const step = steps[current];
+        const isDone = current === steps.length - 1;
+        const config = STRATEGIES[strategy];
+
+        renderChart(step);
+
+        config.labels.forEach((label, i) => {
+            document.getElementById(`label${i}`).textContent = label;
+            document.getElementById(`stat${i}`).textContent = step.stats[i];
+        });
+        document.getElementById("counter").textContent = step.counter;
+
+        const message = document.getElementById("message");
+        message.textContent = step.message;
+        message.style.borderLeftColor = step.color || "";
+
+        const [checkName, check] = strategy === "twoPointers"
+            ? ["max arrays", trapMaxArrays]
+            : ["two pointers", trapTwoPointers];
+        const expected = check(height);
+        document.getElementById("result").textContent = isDone
+            ? `Trapped water = ${step.counter} ${step.counter === expected ? "✓" : "✗"} (${checkName} cross-check: ${expected})`
+            : "";
+
+        const list = document.getElementById("log");
+        list.replaceChildren(...step.log.map(entry => {
+            const item = document.createElement("li");
+            item.textContent = entry;
+            return item;
+        }));
+        document.getElementById("noLog").style.display = step.log.length ? "none" : "block";
+
+        document.getElementById("reset").disabled = current === 0;
+        document.getElementById("back").disabled = current === 0;
+        document.getElementById("next").disabled = isDone;
+    }
+
+    // rebuild the snapshots for the current input and strategy, start from the beginning
+    function rebuild() {
+        stop();
+        steps = STRATEGIES[strategy].build(height);
+        current = 0;
+        render();
+    }
+
+    function load(newHeight) {
+        height = newHeight;
+        document.getElementById("custom").value = height.join(",");
+        document.getElementById("error").textContent = "";
+        rebuild();
+    }
+
+    function selectStrategy(name) {
+        strategy = STRATEGIES[name] ? name : "twoPointers";
+        document.querySelectorAll("[data-strategy]").forEach(tab => {
+            tab.setAttribute("aria-selected", tab.dataset.strategy === strategy);
+        });
+        document.getElementById("strategy").innerHTML = STRATEGIES[strategy].description;
+        try {
+            history.replaceState(null, "", `#${strategy}`);
+        } catch (e) {
+            // some browsers block history changes for pages opened from disk, the tab still works
+        }
+    }
+
+    function go(index) {
+        current = Math.max(0, Math.min(steps.length - 1, index));
+        render();
+    }
+
+    function play() {
+        if (current === steps.length - 1) {
+            current = 0;
+        }
+        document.getElementById("play").textContent = "⏸ Pause";
+        timer = setInterval(() => {
+            if (current >= steps.length - 1) {
+                stop();
+                return;
+            }
+            go(current + 1);
+        }, 800);
+    }
+
+    function stop() {
+        clearInterval(timer);
+        timer = null;
+        document.getElementById("play").textContent = "▶ Play";
+    }
+
+    function parseCustom(text) {
+        const values = text.split(/[\s,]+/).filter(Boolean).map(Number);
+        if (values.length === 0) {
+            throw new Error("Enter at least one height.");
+        }
+        if (values.length > 16) {
+            throw new Error("Keep it to 16 heights or fewer so the bars stay readable.");
+        }
+        if (values.some(v => !Number.isInteger(v) || v < 0 || v > 100000)) {
+            throw new Error("Heights must be whole numbers between 0 and 100000.");
+        }
+        return values;
+    }
+
+    document.querySelectorAll("[data-strategy]").forEach(tab => {
+        tab.addEventListener("click", () => {
+            selectStrategy(tab.dataset.strategy);
+            rebuild();
+        });
+    });
+
+    document.querySelectorAll("[data-example]").forEach(button => {
+        button.addEventListener("click", () => load(button.dataset.example.split(",").map(Number)));
+    });
+
+    document.getElementById("random").addEventListener("click", () => {
+        const length = 6 + Math.floor(Math.random() * 7);
+        load(Array.from({ length }, () => Math.floor(Math.random() * 6)));
+    });
+
+    document.getElementById("load").addEventListener("click", () => {
+        try {
+            load(parseCustom(document.getElementById("custom").value));
+        } catch (e) {
+            document.getElementById("error").textContent = e.message;
+        }
+    });
+
+    document.getElementById("custom").addEventListener("keydown", e => {
+        if (e.key === "Enter") {
+            document.getElementById("load").click();
+        }
+    });
+
+    document.getElementById("reset").addEventListener("click", () => {
+        stop();
+        go(0);
+    });
+    document.getElementById("back").addEventListener("click", () => {
+        stop();
+        go(current - 1);
+    });
+    document.getElementById("next").addEventListener("click", () => {
+        stop();
+        go(current + 1);
+    });
+    document.getElementById("play").addEventListener("click", () => (timer ? stop() : play()));
+
+    document.addEventListener("keydown", e => {
+        if (e.target.tagName === "INPUT") {
+            return;
+        }
+        if (e.key === "ArrowRight") {
+            stop();
+            go(current + 1);
+        } else if (e.key === "ArrowLeft") {
+            stop();
+            go(current - 1);
+        } else if (e.key === "End") {
+            // without this, the browser also scrolls to the bottom of the page
+            e.preventDefault();
+            stop();
+            go(steps.length - 1);
+        } else if (e.key === " ") {
+            e.preventDefault();
+            timer ? stop() : play();
+        }
+    });
+
+    // the selected tab is kept in the URL hash, e.g. TrappingRainWater.html#bruteforce
+    selectStrategy(location.hash.slice(1));
+    load([0, 1, 0, 2, 1, 0, 1, 3, 2, 1, 2, 1]);
+</script>
+</body>
+</html>
