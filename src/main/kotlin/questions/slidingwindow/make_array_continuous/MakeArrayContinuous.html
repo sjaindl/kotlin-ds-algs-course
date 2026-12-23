@@ -293,44 +293,49 @@
         const maxDiff = n - 1;
         let left = 0;
         let right = 0;
+        let mostKept = 0;
         const cellsFor = () => sorted.map((_, i) => i < left ? "faded" : i < right ? "in" : "");
         const pointersFor = () => [
             { index: left, label: "left" },
             ...(right < sorted.length && right !== left ? [{ index: right, label: "right" }] : [])
         ];
+        const windowFor = () => right > left ? { from: left, to: right - 1 } : null;
 
-        while (left < sorted.length) {
+        while (right < sorted.length) {
             const high = sorted[left] + maxDiff;
-            const range = { low: sorted[left], high };
-            while (right < sorted.length && sorted[right] - sorted[left] <= maxDiff) {
+            const canGrow = sorted[right] - sorted[left] <= maxDiff;
+
+            if (canGrow) {
                 right++;
+                mostKept = Math.max(mostKept, right - left);
+                state.best = n - mostKept;
+                log.push(`grow: window [${left}, ${right}) keeps ${right - left} → best ${state.best} op(s)`);
                 record({
-                    cells: cellsFor().map((c, i) => i === right - 1 ? "active" : c), range,
-                    window: { from: left, to: right - 1 }, pointers: pointersFor(),
+                    cells: cellsFor().map((c, i) => i === right - 1 ? "active" : c), range: { low: sorted[left], high },
+                    window: windowFor(), pointers: pointersFor(),
                     stats: [`${left} · ${right}`, `[${sorted[left]}, ${high}]`, right - left], color: "var(--window)",
-                    message: `sorted[${right - 1}] = ${sorted[right - 1]} ≤ ${high}: grow the window, right = ${right}.`
+                    message: `sorted[${right - 1}] = ${sorted[right - 1]} ≤ ${high}: grow, right = ${right}. ` +
+                        `Keep ${right - left}, replace ${n} − ${right - left} = ${n - (right - left)}. Best so far: ${state.best}.`
+                });
+            } else {
+                const dropped = sorted[left];
+                left++;
+                const newHigh = sorted[left] + maxDiff;
+                log.push(`shrink: ${dropped} leaves, left = ${left}`);
+                record({
+                    cells: cellsFor().map((c, i) => i === right ? "out" : c), range: { low: sorted[left], high: newHigh },
+                    window: windowFor(), pointers: pointersFor(),
+                    stats: [`${left} · ${right}`, `[${sorted[left]}, ${newHigh}]`, right - left], color: "var(--cursor)",
+                    message: `sorted[${right}] = ${sorted[right]} > ${high}: shrink, ${dropped} leaves and left = ${left}. ` +
+                        `The range is now [${sorted[left]}, ${newHigh}].`
                 });
             }
-
-            const kept = right - left;
-            const ops = n - kept;
-            state.best = state.best === null ? ops : Math.min(state.best, ops);
-            log.push(`left ${left}: window [${left}, ${right}) keeps ${kept} → ${ops} op(s)`);
-            const stopReason = right < sorted.length
-                ? `sorted[${right}] = ${sorted[right]} > ${high} stops the window`
-                : "right reached the end";
-            record({
-                cells: cellsFor().map((c, i) => i === right ? "out" : c), range,
-                window: { from: left, to: right - 1 }, pointers: pointersFor(),
-                stats: [`${left} · ${right}`, `[${sorted[left]}, ${high}]`, kept], color: "var(--cursor)",
-                message: `${stopReason}. Keep ${kept}, replace ${n} − ${kept} = ${ops}. Best so far: ${state.best}. Then left moves on.`
-            });
-            left++;
         }
 
         record({
             cells: sorted.map(() => "in"), stats: ["done", "–", "–"], color: "var(--good)",
-            message: `Done: ${state.best} operation(s). left and right each moved at most ${sorted.length} times.`
+            message: `Done: right reached the end. At most ${mostKept} values fit, so ${state.best} operation(s). ` +
+                `left and right each moved at most ${sorted.length} times.`
         });
         return steps;
     }
@@ -354,8 +359,8 @@
             build: buildSlidingWindowSteps,
             labels: ["left · right", "Value range", "kept"],
             description: `Strategy shown (<code>solution/MakeArrayContinuousSlidingWindow.kt</code>): a
-                <strong style="color: var(--window)">window</strong> over the sorted unique values; when left moves on,
-                right only grows. O(n log n) for sorting, then O(m), O(m) space.`
+                <strong style="color: var(--window)">maximum window</strong> over the sorted unique values: grow while the next
+                value fits, otherwise move left on. O(n log n) for sorting, then O(m), O(m) space.`
         }
     };
 
@@ -383,15 +388,19 @@
             return 0;
         }
         const sorted = uniqueSorted(input);
-        let best = Infinity;
+        let left = 0;
         let right = 0;
-        for (let left = 0; left < sorted.length; left++) {
-            while (right < sorted.length && sorted[right] - sorted[left] <= n - 1) {
+        let mostKept = 0;
+        while (right < sorted.length) {
+            const canGrow = sorted[right] - sorted[left] <= n - 1;
+            if (canGrow) {
                 right++;
+                mostKept = Math.max(mostKept, right - left);
+            } else {
+                left++;
             }
-            best = Math.min(best, n - (right - left));
         }
-        return best;
+        return n - mostKept;
     }
 
     function el(name, attrs = {}, content) {
