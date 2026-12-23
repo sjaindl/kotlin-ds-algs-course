@@ -1,0 +1,627 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shortest All Letters</title>
+<link rel="icon" type="image/png" href="../../../../../../udemy.png">
+<link rel="stylesheet" href="../../visualizer.css">
+<style>
+    :root {
+        --cell: #6b7280;
+        --window: #3b6fd8;
+        --needed: #db2777;
+        --counter: var(--window);
+    }
+
+    @media (prefers-color-scheme: dark) {
+        :root {
+            --cell: #9aa0a8;
+            --window: #6d9bff;
+            --needed: #f472b6;
+        }
+    }
+
+    .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 16px;
+        justify-content: center;
+        margin-top: 8px;
+        font-size: 0.9rem;
+    }
+
+    .legend span::before {
+        content: "";
+        display: inline-block;
+        width: 12px;
+        height: 12px;
+        border-radius: 3px;
+        margin-right: 6px;
+        vertical-align: -1px;
+        background: var(--swatch);
+    }
+</style>
+</head>
+<body>
+<main>
+    <h1>Find the shortest substring that contains all letters of another string</h1>
+    <div class="card">
+        <p>
+            You are given a <code>string</code> and a shorter, non-empty string <code>sub</code>. Return the length of
+            the shortest substring of <code>string</code> that contains every letter of <code>sub</code>, each at least
+            as many times as it occurs in <code>sub</code>. The order of the letters does not matter. If no substring of
+            <code>string</code> has all of them, return -1.
+        </p>
+    </div>
+
+    <div class="tabs" role="tablist">
+        <button class="tab" role="tab" data-strategy="bruteForce">Brute force</button>
+        <button class="tab" role="tab" data-strategy="slidingWindow">Sliding window</button>
+    </div>
+    <p class="subtitle" id="strategy"></p>
+
+    <div class="card">
+        <div class="row">
+            <button data-example="bananas,nab">Example 1</button>
+            <button data-example="bananas,nna">Example 2</button>
+            <button data-example="bananas,bb">Example 3</button>
+            <button id="random">Random</button>
+            <input id="custom" placeholder="Custom string, sub, e.g. abracadabra, rcb">
+            <button id="load">Load</button>
+        </div>
+        <div class="error" id="error"></div>
+    </div>
+
+    <div class="card">
+        <svg id="chart" viewBox="0 0 800 270" role="img" aria-label="The string with the current window and the letters of sub it still needs"></svg>
+        <div class="legend">
+            <span style="--swatch: var(--window)">window</span>
+            <span style="--swatch: var(--cursor)">letter entering or leaving</span>
+            <span style="--swatch: var(--needed)">letter still needed</span>
+            <span style="--swatch: var(--good)">need met</span>
+        </div>
+        <div class="row controls">
+            <button id="reset" title="Reset">⏮ Reset</button>
+            <button id="back" title="Back (←)">◀ Back</button>
+            <button id="play" class="primary" title="Play / Pause (Space)">▶ Play</button>
+            <button id="next" title="Next (→)">Next ▶</button>
+        </div>
+        <p class="muted hint">
+            Keyboard: <kbd>←</kbd> <kbd>→</kbd> step, <kbd>Space</kbd> play / pause, <kbd>End</kbd> last step
+        </p>
+    </div>
+
+    <div class="card">
+        <div class="grid">
+            <div class="stat">
+                <div class="label" id="label0"></div>
+                <div class="value" id="stat0">–</div>
+            </div>
+            <div class="stat">
+                <div class="label" id="label1"></div>
+                <div class="value" id="stat1">–</div>
+            </div>
+            <div class="stat">
+                <div class="label" id="label2">Finished letters</div>
+                <div class="value" id="stat2">–</div>
+            </div>
+            <div class="stat">
+                <div class="label" id="counterLabel">Shortest length</div>
+                <div class="value counter" id="counter">–</div>
+            </div>
+        </div>
+        <div class="message" id="message"></div>
+        <div class="result" id="result"></div>
+        <div style="margin-top: 12px">
+            <strong>Log</strong>
+            <ol id="log"></ol>
+            <div class="muted" id="noLog">Nothing done yet.</div>
+        </div>
+    </div>
+</main>
+
+<script>
+    const SVG_NS = "http://www.w3.org/2000/svg";
+    const W = 800;
+    const STRING_Y = 50;    // top of the string row
+    const NEEDS_Y = 175;    // top of the "still needed" row
+
+    let string = "";
+    let sub = "";
+    let strategy = "slidingWindow";
+    let steps = [];     // snapshot after each step, steps[0] = before the first action
+    let current = 0;
+    let timer = null;
+
+    // how many of each letter sub needs, in the order the letters first appear in sub
+    function letterCounts(text) {
+        const counts = new Map();
+        for (const letter of text) {
+            counts.set(letter, (counts.get(letter) || 0) + 1);
+        }
+        return counts;
+    }
+
+    // Every builder records snapshots of the same shape, so one renderer draws all strategies:
+    //   left, right: the window [left, right), or null before it exists
+    //   active:      index of the letter entering or leaving, or -1
+    //   needs:       per distinct letter of sub, how many the window still needs (≤ 0: need met)
+    //   finished:    number of letters whose need is met
+    function recorder() {
+        const steps = [];
+        const log = [];
+        const state = { best: null, from: 0, to: 0 };
+        const distinct = letterCounts(sub).size;
+        // keeps the first shortest valid window [from, to)
+        const keepBest = (from, to) => {
+            if (state.best === null || to - from < state.best) {
+                Object.assign(state, { best: to - from, from, to });
+            }
+        };
+        // the last snapshot shows the shortest window with its counts, or no window for -1
+        const bestFields = () => {
+            if (state.best === null) {
+                return { counter: -1 };
+            }
+            const needs = letterCounts(sub);
+            for (const letter of string.slice(state.from, state.to)) {
+                if (needs.has(letter)) {
+                    needs.set(letter, needs.get(letter) - 1);
+                }
+            }
+            return { counter: state.best, left: state.from, right: state.to, needs, finished: distinct };
+        };
+        const record = fields => steps.push({
+            log: [...log], counter: state.best === null ? "–" : state.best,
+            left: null, right: null, active: -1, needs: letterCounts(sub), finished: 0, distinct,
+            stats: ["–", "–"], color: null,
+            ...fields
+        });
+        return { steps, log, state, distinct, record, keepBest, bestFields };
+    }
+
+    const quoted = (left, right) => `"${string.slice(left, right)}"`;
+
+    // Check every substring with fresh counts, mirrors solution/ShortestAllLettersBruteForce.kt.
+    function buildBruteForceSteps() {
+        const { steps, log, state, distinct, record, keepBest, bestFields } = recorder();
+        record({ message: `sub needs ${describeNeeds(letterCounts(sub))}. Check every substring, from every start index.` });
+
+        for (let from = 0; from < string.length; from++) {
+            for (let to = from; to < string.length; to++) {
+                const needs = letterCounts(sub);
+                for (const letter of string.slice(from, to + 1)) {
+                    if (needs.has(letter)) {
+                        needs.set(letter, needs.get(letter) - 1);
+                    }
+                }
+                const finished = [...needs.values()].filter(count => count <= 0).length;
+                const valid = finished === distinct;
+                const length = to - from + 1;
+                if (valid) {
+                    keepBest(from, to + 1);
+                    log.push(`${quoted(from, to + 1)} is valid → length ${length}`);
+                }
+                const missing = [...needs].filter(([, count]) => count > 0).map(([letter]) => letter);
+                record({
+                    left: from, right: to + 1, active: to, needs, finished,
+                    stats: [from, to], color: valid ? "var(--good)" : "var(--window)",
+                    message: valid
+                        ? `${quoted(from, to + 1)} has every letter of sub: length ${length}, shortest so far ${state.best}.`
+                        : `${quoted(from, to + 1)} still misses ${missing.join(", ")}.`
+                });
+            }
+        }
+
+        record({
+            stats: ["done", "done"], color: state.best === null ? "var(--bad)" : "var(--good)", ...bestFields(),
+            message: state.best === null
+                ? `Done: no substring has every letter of sub, so the answer is -1.`
+                : `Done: the shortest is ${quoted(state.from, state.to)}, length ${state.best}, after counting the letters ` +
+                    `of all ${string.length * (string.length + 1) / 2} substrings again.`
+        });
+        return steps;
+    }
+
+    // A minimum window: grow until valid, then record and shrink, mirrors solution/ShortestAllLettersSlidingWindow.kt.
+    function buildSlidingWindowSteps() {
+        const { steps, log, state, distinct, record, keepBest, bestFields } = recorder();
+        const needs = letterCounts(sub);
+        let left = 0;
+        let right = 0;
+        let finished = 0;
+        const snapshot = fields => record({
+            left, right, needs: new Map(needs), finished, stats: [left, right], ...fields
+        });
+        snapshot({ message: `sub needs ${describeNeeds(needs)}. Grow the window until every letter is finished.` });
+
+        while (true) {
+            const mustGrow = finished < distinct;
+
+            if (mustGrow) {
+                if (right === string.length) {
+                    break;
+                }
+                const letter = string[right];
+                let message = `Grow: "${letter}" is not in sub, nothing changes.`;
+                if (needs.has(letter)) {
+                    const count = needs.get(letter);
+                    if (count === 1) {
+                        finished++;
+                    }
+                    needs.set(letter, count - 1);
+                    message = `Grow: "${letter}" still needed ${count} → ${count - 1}` +
+                        (count === 1 ? `, finished ${finished} / ${distinct}.` : ".");
+                }
+                right++;
+                snapshot({ active: right - 1, color: "var(--window)", message });
+            } else {
+                const length = right - left;
+                keepBest(left, right);
+                log.push(`${quoted(left, right)} is valid → length ${length}`);
+
+                const letter = string[left];
+                let message = `Valid: record ${length}, shortest ${state.best}. Shrink: "${letter}" is not in sub.`;
+                if (needs.has(letter)) {
+                    const count = needs.get(letter);
+                    if (count === 0) {
+                        finished--;
+                    }
+                    needs.set(letter, count + 1);
+                    message = `Valid: record ${length}, shortest ${state.best}. Shrink: "${letter}" still needed ` +
+                        `${count} → ${count + 1}` + (count === 0 ? `, finished ${finished} / ${distinct}.` : ".");
+                }
+                left++;
+                snapshot({ active: left - 1, color: "var(--good)", message });
+            }
+        }
+
+        snapshot({
+            stats: [left, "end"], color: state.best === null ? "var(--bad)" : "var(--good)", ...bestFields(),
+            message: state.best === null
+                ? `right reached the end and the window was never valid: -1.`
+                : `right reached the end and the window misses a letter again. Done: the shortest was ` +
+                    `${quoted(state.from, state.to)}, length ${state.best}.`
+        });
+        return steps;
+    }
+
+    function describeNeeds(needs) {
+        return [...needs].map(([letter, count]) => `${count} × ${letter}`).join(", ");
+    }
+
+    const STRATEGIES = {
+        bruteForce: {
+            build: buildBruteForceSteps,
+            labels: ["from", "to"],
+            description: `Strategy shown (<code>solution/ShortestAllLettersBruteForce.kt</code>): check
+                <strong>every substring</strong> and count its letters from scratch. O(n² · (n + m)) time, O(n + m) space.`
+        },
+        slidingWindow: {
+            build: buildSlidingWindowSteps,
+            labels: ["left", "right"],
+            description: `Strategy shown (<code>solution/ShortestAllLettersSlidingWindow.kt</code>): a
+                <strong style="color: var(--window)">minimum window</strong> that grows until it has every letter, then
+                records its length and shrinks. O(n + m) time, O(1) space.`
+        }
+    };
+
+    // Cross-checks: the sliding window tab is checked against the brute force, the brute force against the window.
+    function shortestBruteForce(text, pattern) {
+        let best = Infinity;
+        for (let from = 0; from < text.length; from++) {
+            const needs = letterCounts(pattern);
+            for (let to = from; to < text.length; to++) {
+                if (needs.has(text[to])) {
+                    needs.set(text[to], needs.get(text[to]) - 1);
+                }
+                if ([...needs.values()].every(count => count <= 0)) {
+                    best = Math.min(best, to - from + 1);
+                    break;
+                }
+            }
+        }
+        return best === Infinity ? -1 : best;
+    }
+
+    function shortestSlidingWindow(text, pattern) {
+        const needs = letterCounts(pattern);
+        let missing = pattern.length;
+        let best = Infinity;
+        let left = 0;
+        for (let right = 0; right < text.length; right++) {
+            if (needs.has(text[right]) && needs.get(text[right]) > 0) {
+                missing--;
+            }
+            if (needs.has(text[right])) {
+                needs.set(text[right], needs.get(text[right]) - 1);
+            }
+            while (missing === 0) {
+                best = Math.min(best, right - left + 1);
+                if (needs.has(text[left])) {
+                    needs.set(text[left], needs.get(text[left]) + 1);
+                    if (needs.get(text[left]) > 0) {
+                        missing++;
+                    }
+                }
+                left++;
+            }
+        }
+        return best === Infinity ? -1 : best;
+    }
+
+    function el(name, attrs = {}, content) {
+        const node = document.createElementNS(SVG_NS, name);
+        for (const [key, value] of Object.entries(attrs)) {
+            node.setAttribute(key, value);
+        }
+        if (content !== undefined) {
+            node.textContent = content;
+        }
+        return node;
+    }
+
+    function renderChart(step) {
+        const svg = document.getElementById("chart");
+        svg.replaceChildren();
+
+        const n = string.length;
+        const cw = Math.min(56, 680 / Math.max(n, 1));
+        const ch = 44;
+        const rowLeft = count => (W - count * cw) / 2 + 30;
+        const fontSize = Math.min(20, cw * 0.45);
+        const x = i => rowLeft(n) + i * cw;
+        const hasWindow = step.left !== null && step.right > step.left;
+
+        // the window [left, right) behind its letters
+        if (hasWindow) {
+            svg.append(el("rect", {
+                x: x(step.left) - 3, y: STRING_Y - 4, width: (step.right - step.left) * cw + 6, height: ch + 8, rx: 7,
+                fill: "var(--window)", "fill-opacity": 0.12, stroke: "var(--window)", "stroke-width": 2
+            }));
+        }
+
+        svg.append(el("text", { x: x(0) - 10, y: STRING_Y + 28, "text-anchor": "end", "font-size": 12, "font-weight": 700, fill: "var(--text)" }, "string"));
+        [...string].forEach((letter, i) => {
+            const inside = hasWindow && i >= step.left && i < step.right;
+            const needed = step.needs.has(letter);
+            const faded = step.left !== null && !inside && i !== step.active;
+            svg.append(el("rect", {
+                x: x(i) + 2, y: STRING_Y, width: cw - 4, height: ch, rx: 4,
+                fill: "var(--cell)", "fill-opacity": faded ? 0.05 : 0.15,
+                stroke: i === step.active ? "var(--cursor)" : inside ? "var(--window)" : "var(--cell)",
+                "stroke-width": i === step.active ? 3 : 1.5, "stroke-opacity": faded ? 0.35 : 1
+            }));
+            svg.append(el("text", {
+                x: x(i) + cw / 2, y: STRING_Y + 29, "text-anchor": "middle", "font-size": fontSize, "font-weight": needed ? 700 : 400,
+                fill: faded ? "var(--muted)" : needed ? "var(--text)" : "var(--muted)"
+            }, letter));
+            svg.append(el("text", { x: x(i) + cw / 2, y: STRING_Y + ch + 15, "text-anchor": "middle", "font-size": 11, fill: "var(--muted)" }, i));
+        });
+
+        // left and right point at [left, right), right at the first index outside; the brute force shows from and to
+        const pointers = step.left === null ? [] : strategy === "bruteForce" ? [
+            { index: step.left, label: "from" },
+            { index: step.right - 1, label: "to" }
+        ] : [
+            { index: step.left, label: "left" },
+            { index: step.right, label: "right" }
+        ];
+        const used = {};
+        for (const { index, label } of pointers) {
+            const row = used[index] = (used[index] || 0) + 1;
+            svg.append(el("text", {
+                x: x(index) + cw / 2, y: STRING_Y + ch + 18 + row * 16, "text-anchor": "middle", "font-size": 12, "font-weight": 700, fill: "var(--cursor)"
+            }, `▲ ${label}${index === n ? " (end)" : ""}`));
+        }
+
+        // one chip per distinct letter of sub with how many the window still needs
+        const letters = [...step.needs];
+        const nw = 70;
+        const needsLeft = (W - letters.length * nw) / 2 + 30;
+        svg.append(el("text", { x: needsLeft - 10, y: NEEDS_Y + 20, "text-anchor": "end", "font-size": 12, "font-weight": 700, fill: "var(--text)" }, "still needed"));
+        letters.forEach(([letter, count], i) => {
+            const met = count <= 0;
+            const color = met ? "var(--good)" : "var(--needed)";
+            svg.append(el("rect", {
+                x: needsLeft + i * nw + 4, y: NEEDS_Y, width: nw - 8, height: 32, rx: 6,
+                fill: color, "fill-opacity": 0.15, stroke: color, "stroke-width": 1.5
+            }));
+            svg.append(el("text", {
+                x: needsLeft + i * nw + nw / 2, y: NEEDS_Y + 21, "text-anchor": "middle", "font-size": 15, "font-weight": 700, fill: "var(--text)"
+            }, `${letter}: ${count}`));
+        });
+        svg.append(el("text", {
+            x: W / 2 + 30, y: NEEDS_Y + 58, "text-anchor": "middle", "font-size": 12, fill: "var(--muted)"
+        }, "≤ 0 means the window has enough of that letter (negative: more than needed)"));
+    }
+
+    function render() {
+        const step = steps[current];
+        const isDone = current === steps.length - 1;
+        const config = STRATEGIES[strategy];
+
+        renderChart(step);
+
+        config.labels.forEach((label, i) => {
+            document.getElementById(`label${i}`).textContent = label;
+            document.getElementById(`stat${i}`).textContent = step.stats[i];
+        });
+        document.getElementById("stat2").textContent = `${step.finished} / ${step.distinct}`;
+        document.getElementById("counter").textContent = step.counter;
+
+        const message = document.getElementById("message");
+        message.textContent = step.message;
+        message.style.borderLeftColor = step.color || "";
+
+        const [checkName, check] = strategy === "slidingWindow"
+            ? ["brute force", shortestBruteForce]
+            : ["sliding window", shortestSlidingWindow];
+        const expected = check(string, sub);
+        document.getElementById("result").textContent = isDone
+            ? `Shortest length = ${step.counter} ${step.counter === expected ? "✓" : "✗"} (${checkName} cross-check: ${expected})`
+            : "";
+
+        const list = document.getElementById("log");
+        list.replaceChildren(...step.log.map(entry => {
+            const item = document.createElement("li");
+            item.textContent = entry;
+            return item;
+        }));
+        document.getElementById("noLog").style.display = step.log.length ? "none" : "block";
+
+        document.getElementById("reset").disabled = current === 0;
+        document.getElementById("back").disabled = current === 0;
+        document.getElementById("next").disabled = isDone;
+    }
+
+    // rebuild the snapshots for the current input and strategy, start from the beginning
+    function rebuild() {
+        stop();
+        steps = STRATEGIES[strategy].build();
+        current = 0;
+        render();
+    }
+
+    function load(newString, newSub) {
+        string = newString;
+        sub = newSub;
+        document.getElementById("custom").value = `${string}, ${sub}`;
+        document.getElementById("error").textContent = "";
+        rebuild();
+    }
+
+    function selectStrategy(name) {
+        strategy = STRATEGIES[name] ? name : "slidingWindow";
+        document.querySelectorAll("[data-strategy]").forEach(tab => {
+            tab.setAttribute("aria-selected", tab.dataset.strategy === strategy);
+        });
+        document.getElementById("strategy").innerHTML = STRATEGIES[strategy].description;
+        try {
+            history.replaceState(null, "", `#${strategy}`);
+        } catch (e) {
+            // some browsers block history changes for pages opened from disk, the tab still works
+        }
+    }
+
+    function go(index) {
+        current = Math.max(0, Math.min(steps.length - 1, index));
+        render();
+    }
+
+    function play() {
+        if (current === steps.length - 1) {
+            current = 0;
+        }
+        document.getElementById("play").textContent = "⏸ Pause";
+        timer = setInterval(() => {
+            if (current >= steps.length - 1) {
+                stop();
+                return;
+            }
+            go(current + 1);
+        }, 800);
+    }
+
+    function stop() {
+        clearInterval(timer);
+        timer = null;
+        document.getElementById("play").textContent = "▶ Play";
+    }
+
+    function parseCustom(text) {
+        const parts = text.split(/[\s,]+/).filter(Boolean);
+        if (parts.length !== 2) {
+            throw new Error("Enter two words: the string and sub, e.g. abracadabra, rcb.");
+        }
+        const [newString, newSub] = parts;
+        if (!/^[a-z]+$/.test(newString) || !/^[a-z]+$/.test(newSub)) {
+            throw new Error("Use lowercase letters a–z only.");
+        }
+        if (newSub.length >= newString.length) {
+            throw new Error("sub must be shorter than the string.");
+        }
+        if (newString.length > 14) {
+            throw new Error("Keep the string to 14 letters or fewer so the cells stay readable.");
+        }
+        if (letterCounts(newSub).size > 8) {
+            throw new Error("Keep sub to 8 different letters or fewer.");
+        }
+        return [newString, newSub];
+    }
+
+    document.querySelectorAll("[data-strategy]").forEach(tab => {
+        tab.addEventListener("click", () => {
+            selectStrategy(tab.dataset.strategy);
+            rebuild();
+        });
+    });
+
+    document.querySelectorAll("[data-example]").forEach(button => {
+        button.addEventListener("click", () => load(...button.dataset.example.split(",")));
+    });
+
+    document.getElementById("random").addEventListener("click", () => {
+        const alphabet = "abcde";
+        const pick = () => alphabet[Math.floor(Math.random() * alphabet.length)];
+        const length = 8 + Math.floor(Math.random() * 5);
+        const subLength = 2 + Math.floor(Math.random() * 2);
+        load(Array.from({ length }, pick).join(""), Array.from({ length: subLength }, pick).join(""));
+    });
+
+    document.getElementById("load").addEventListener("click", () => {
+        try {
+            load(...parseCustom(document.getElementById("custom").value));
+        } catch (e) {
+            document.getElementById("error").textContent = e.message;
+        }
+    });
+
+    document.getElementById("custom").addEventListener("keydown", e => {
+        if (e.key === "Enter") {
+            document.getElementById("load").click();
+        }
+    });
+
+    document.getElementById("reset").addEventListener("click", () => {
+        stop();
+        go(0);
+    });
+    document.getElementById("back").addEventListener("click", () => {
+        stop();
+        go(current - 1);
+    });
+    document.getElementById("next").addEventListener("click", () => {
+        stop();
+        go(current + 1);
+    });
+    document.getElementById("play").addEventListener("click", () => (timer ? stop() : play()));
+
+    document.addEventListener("keydown", e => {
+        if (e.target.tagName === "INPUT") {
+            return;
+        }
+        if (e.key === "ArrowRight") {
+            stop();
+            go(current + 1);
+        } else if (e.key === "ArrowLeft") {
+            stop();
+            go(current - 1);
+        } else if (e.key === "End") {
+            // without this, the browser also scrolls to the bottom of the page
+            e.preventDefault();
+            stop();
+            go(steps.length - 1);
+        } else if (e.key === " ") {
+            e.preventDefault();
+            timer ? stop() : play();
+        }
+    });
+
+    // the selected tab is kept in the URL hash, e.g. ShortestAllLetters.html#bruteForce
+    selectStrategy(location.hash.slice(1));
+    load("bananas", "nna");
+</script>
+</body>
+</html>
