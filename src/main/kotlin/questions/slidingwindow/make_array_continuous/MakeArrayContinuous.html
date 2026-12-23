@@ -1,0 +1,662 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Make Array Continuous</title>
+<link rel="icon" type="image/png" href="../../../../../../udemy.png">
+<link rel="stylesheet" href="../../visualizer.css">
+<style>
+    :root {
+        --cell: #6b7280;
+        --window: #3b6fd8;
+        --out: #db2777;
+        --dup: #9ca3af;
+        --counter: var(--window);
+    }
+
+    @media (prefers-color-scheme: dark) {
+        :root {
+            --cell: #9aa0a8;
+            --window: #6d9bff;
+            --out: #f472b6;
+            --dup: #6b7280;
+        }
+    }
+
+    .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 16px;
+        justify-content: center;
+        margin-top: 8px;
+        font-size: 0.9rem;
+    }
+
+    .legend span::before {
+        content: "";
+        display: inline-block;
+        width: 12px;
+        height: 12px;
+        border-radius: 3px;
+        margin-right: 6px;
+        vertical-align: -1px;
+        background: var(--swatch);
+    }
+</style>
+</head>
+<body>
+<main>
+    <h1>Replace as few values as possible to make an array continuous</h1>
+    <div class="card">
+        <p>
+            You are given an integer array <code>nums</code>. In one operation, you can replace any element in
+            <code>nums</code> with any integer.
+        </p>
+        <p>
+            <code>nums</code> is considered continuous if both of the following conditions are fulfilled:
+            1) all elements in <code>nums</code> are unique, and
+            2) <code>max(nums) - min(nums) == nums.length - 1</code>.
+        </p>
+        <p>Return the minimum number of operations to make <code>nums</code> continuous.</p>
+    </div>
+
+    <div class="tabs" role="tablist">
+        <button class="tab" role="tab" data-strategy="bruteforce">Bruteforce</button>
+        <button class="tab" role="tab" data-strategy="binarySearch">Binary search</button>
+        <button class="tab" role="tab" data-strategy="slidingWindow">Sliding window</button>
+    </div>
+    <p class="subtitle" id="strategy"></p>
+
+    <div class="card">
+        <div class="row">
+            <button data-example="4,2,5,3">Example 1</button>
+            <button data-example="1,2,3,5,6">Example 2</button>
+            <button data-example="1,10,100,1000">Example 3</button>
+            <button id="random">Random</button>
+            <input id="custom" placeholder="Custom nums, e.g. 1,5,7,7,8,12">
+            <button id="load">Load</button>
+        </div>
+        <div class="error" id="error"></div>
+    </div>
+
+    <div class="card">
+        <svg id="chart" viewBox="0 0 800 290" role="img" aria-label="Input array and its sorted unique values with the current window"></svg>
+        <div class="legend">
+            <span style="--swatch: var(--window)">kept (inside the value range)</span>
+            <span style="--swatch: var(--out)">outside the value range</span>
+            <span style="--swatch: var(--cursor)">current value</span>
+            <span style="--swatch: var(--dup)">duplicate (always replaced)</span>
+        </div>
+        <div class="row controls">
+            <button id="reset" title="Reset">⏮ Reset</button>
+            <button id="back" title="Back (←)">◀ Back</button>
+            <button id="play" class="primary" title="Play / Pause (Space)">▶ Play</button>
+            <button id="next" title="Next (→)">Next ▶</button>
+        </div>
+        <p class="muted hint">
+            Keyboard: <kbd>←</kbd> <kbd>→</kbd> step, <kbd>Space</kbd> play / pause, <kbd>End</kbd> last step
+        </p>
+    </div>
+
+    <div class="card">
+        <div class="grid">
+            <div class="stat">
+                <div class="label" id="label0"></div>
+                <div class="value" id="stat0">–</div>
+            </div>
+            <div class="stat">
+                <div class="label" id="label1"></div>
+                <div class="value" id="stat1">–</div>
+            </div>
+            <div class="stat">
+                <div class="label" id="label2"></div>
+                <div class="value" id="stat2">–</div>
+            </div>
+            <div class="stat">
+                <div class="label" id="counterLabel">Min operations</div>
+                <div class="value counter" id="counter">–</div>
+            </div>
+        </div>
+        <div class="message" id="message"></div>
+        <div class="result" id="result"></div>
+        <div style="margin-top: 12px">
+            <strong>Log</strong>
+            <ol id="log"></ol>
+            <div class="muted" id="noLog">Nothing done yet.</div>
+        </div>
+    </div>
+</main>
+
+<script>
+    const SVG_NS = "http://www.w3.org/2000/svg";
+    const W = 800;
+    const NUMS_Y = 40;      // top of the input row
+    const SORTED_Y = 160;   // top of the sorted unique row
+
+    let nums = [];
+    let strategy = "slidingWindow";
+    let steps = [];     // snapshot after each step, steps[0] = before the first action
+    let current = 0;
+    let timer = null;
+
+    const uniqueSorted = input => [...new Set(input)].sort((a, b) => a - b);
+
+    // Every builder records snapshots of the same shape, so one renderer draws all strategies:
+    //   cells:    per sorted index "in" | "out" | "active" | "faded" | ""
+    //   window:   { from, to } inclusive sorted indices of the kept values, or null
+    //   range:    { low, high } the value range [sorted[left], sorted[left] + n − 1], or null
+    //   pointers: [{ index, label }] under the sorted row
+    function recorder(input) {
+        const n = input.length;
+        const sorted = uniqueSorted(input);
+        const steps = [];
+        const log = [];
+        const state = { best: null };
+        const record = fields => steps.push({
+            log: [...log], counter: state.best === null ? "–" : state.best,
+            cells: Array(sorted.length).fill(""), window: null, range: null, pointers: [],
+            stats: ["–", "–", "–"], color: null,
+            ...fields
+        });
+        return { n, sorted, steps, log, state, record };
+    }
+
+    function introMessage(n, sorted) {
+        const dups = n - sorted.length;
+        return `Remove duplicates and sort: ${sorted.length} unique value(s)` +
+            (dups ? `, ${dups} duplicate(s) must be replaced anyway` : "") +
+            `. Try every unique value as the minimum: values up to minimum + ${n - 1} can stay.`;
+    }
+
+    // Rescan from every left index, mirrors solution/MakeArrayContinuousBruteforce.kt.
+    function buildBruteforceSteps(input) {
+        const { n, sorted, steps, log, state, record } = recorder(input);
+        if (n < 2) {
+            state.best = 0;
+            record({ message: "A single value is already continuous: 0 operations.", color: "var(--good)" });
+            return steps;
+        }
+        record({ message: introMessage(n, sorted) });
+
+        for (let left = 0; left < sorted.length; left++) {
+            const high = sorted[left] + n - 1;
+            const range = { low: sorted[left], high };
+            const cells = sorted.map((_, i) => i < left ? "faded" : "");
+            let kept = 0;
+
+            for (let right = left; right < sorted.length; right++) {
+                const fits = sorted[right] <= high;
+                if (fits) {
+                    kept++;
+                }
+                cells[right] = fits ? "in" : "out";
+                record({
+                    cells: cells.map((c, i) => i === right ? "active" : c), range,
+                    window: kept ? { from: left, to: left + kept - 1 } : null,
+                    pointers: [{ index: left, label: "left" }, ...(right !== left ? [{ index: right, label: "right" }] : [])],
+                    stats: [left, `[${sorted[left]}, ${high}]`, kept], color: fits ? "var(--window)" : "var(--out)",
+                    message: fits
+                        ? `sorted[${right}] = ${sorted[right]} ≤ ${high}: it can stay, kept = ${kept}.`
+                        : `sorted[${right}] = ${sorted[right]} > ${high}: everything from here on is too large, stop scanning.`
+                });
+                if (!fits) {
+                    break;
+                }
+            }
+
+            const ops = n - kept;
+            state.best = state.best === null ? ops : Math.min(state.best, ops);
+            log.push(`left ${left}: range [${sorted[left]}, ${high}] keeps ${kept} → ${ops} op(s)`);
+            record({
+                cells, range, window: { from: left, to: left + kept - 1 },
+                pointers: [{ index: left, label: "left" }],
+                stats: [left, `[${sorted[left]}, ${high}]`, kept], color: "var(--cursor)",
+                message: `Keep ${kept} value(s), replace n − kept = ${n} − ${kept} = ${ops}. Best so far: ${state.best}.`
+            });
+        }
+
+        record({
+            cells: sorted.map(() => "in"), stats: ["done", "–", "–"], color: "var(--good)",
+            message: `Done: ${state.best} operation(s), after a fresh scan from each of ${sorted.length} left index(es).`
+        });
+        return steps;
+    }
+
+    // Binary search the last value inside the range, mirrors solution/MakeArrayContinuousBinarySearch.kt.
+    function buildBinarySearchSteps(input) {
+        const { n, sorted, steps, log, state, record } = recorder(input);
+        if (n < 2) {
+            state.best = 0;
+            record({ message: "A single value is already continuous: 0 operations.", color: "var(--good)" });
+            return steps;
+        }
+        record({ message: introMessage(n, sorted) });
+
+        for (let left = 0; left < sorted.length; left++) {
+            const high = sorted[left] + n - 1;
+            const range = { low: sorted[left], high };
+            let lo = left;
+            let hi = sorted.length - 1;
+            let best = left - 1;
+
+            while (lo <= hi) {
+                const mid = lo + Math.floor((hi - lo) / 2);
+                const fits = sorted[mid] <= high;
+                const searched = sorted.map((_, i) => i < left ? "faded" : i === mid ? "active" : i >= lo && i <= hi ? "" : "faded");
+                const message = fits
+                    ? `lo = ${lo}, hi = ${hi}, mid = ${mid}: sorted[mid] = ${sorted[mid]} ≤ ${high}, so best = ${mid} and search right.`
+                    : `lo = ${lo}, hi = ${hi}, mid = ${mid}: sorted[mid] = ${sorted[mid]} > ${high}, search left.`;
+                if (fits) {
+                    best = mid;
+                    lo = mid + 1;
+                } else {
+                    hi = mid - 1;
+                }
+                record({
+                    cells: searched, range, window: best >= left ? { from: left, to: best } : null,
+                    pointers: [{ index: left, label: "left" }, ...(mid !== left ? [{ index: mid, label: "mid" }] : [])],
+                    stats: [left, `[${sorted[left]}, ${high}]`, `best = ${best}`],
+                    color: fits ? "var(--window)" : "var(--out)", message
+                });
+            }
+
+            const kept = best - left + 1;
+            const ops = n - kept;
+            state.best = state.best === null ? ops : Math.min(state.best, ops);
+            log.push(`left ${left}: last index ≤ ${high} is ${best} → keeps ${kept}, ${ops} op(s)`);
+            record({
+                cells: sorted.map((_, i) => i < left ? "faded" : i <= best ? "in" : "out"),
+                range, window: { from: left, to: best }, pointers: [{ index: left, label: "left" }],
+                stats: [left, `[${sorted[left]}, ${high}]`, `kept = ${kept}`], color: "var(--cursor)",
+                message: `Indices ${left}..${best} fit: keep ${kept}, replace ${n} − ${kept} = ${ops}. Best so far: ${state.best}.`
+            });
+        }
+
+        record({
+            cells: sorted.map(() => "in"), stats: ["done", "–", "–"], color: "var(--good)",
+            message: `Done: ${state.best} operation(s), with one binary search per left index.`
+        });
+        return steps;
+    }
+
+    // Both pointers only move forward, mirrors solution/MakeArrayContinuousSlidingWindow.kt.
+    function buildSlidingWindowSteps(input) {
+        const { n, sorted, steps, log, state, record } = recorder(input);
+        if (n < 2) {
+            state.best = 0;
+            record({ message: "A single value is already continuous: 0 operations.", color: "var(--good)" });
+            return steps;
+        }
+        record({ message: introMessage(n, sorted) + " Here, right never moves back." });
+
+        const maxDiff = n - 1;
+        let left = 0;
+        let right = 0;
+        const cellsFor = () => sorted.map((_, i) => i < left ? "faded" : i < right ? "in" : "");
+        const pointersFor = () => [
+            { index: left, label: "left" },
+            ...(right < sorted.length && right !== left ? [{ index: right, label: "right" }] : [])
+        ];
+
+        while (left < sorted.length) {
+            const high = sorted[left] + maxDiff;
+            const range = { low: sorted[left], high };
+            while (right < sorted.length && sorted[right] - sorted[left] <= maxDiff) {
+                right++;
+                record({
+                    cells: cellsFor().map((c, i) => i === right - 1 ? "active" : c), range,
+                    window: { from: left, to: right - 1 }, pointers: pointersFor(),
+                    stats: [`${left} · ${right}`, `[${sorted[left]}, ${high}]`, right - left], color: "var(--window)",
+                    message: `sorted[${right - 1}] = ${sorted[right - 1]} ≤ ${high}: grow the window, right = ${right}.`
+                });
+            }
+
+            const kept = right - left;
+            const ops = n - kept;
+            state.best = state.best === null ? ops : Math.min(state.best, ops);
+            log.push(`left ${left}: window [${left}, ${right}) keeps ${kept} → ${ops} op(s)`);
+            const stopReason = right < sorted.length
+                ? `sorted[${right}] = ${sorted[right]} > ${high} stops the window`
+                : "right reached the end";
+            record({
+                cells: cellsFor().map((c, i) => i === right ? "out" : c), range,
+                window: { from: left, to: right - 1 }, pointers: pointersFor(),
+                stats: [`${left} · ${right}`, `[${sorted[left]}, ${high}]`, kept], color: "var(--cursor)",
+                message: `${stopReason}. Keep ${kept}, replace ${n} − ${kept} = ${ops}. Best so far: ${state.best}. Then left moves on.`
+            });
+            left++;
+        }
+
+        record({
+            cells: sorted.map(() => "in"), stats: ["done", "–", "–"], color: "var(--good)",
+            message: `Done: ${state.best} operation(s). left and right each moved at most ${sorted.length} times.`
+        });
+        return steps;
+    }
+
+    const STRATEGIES = {
+        bruteforce: {
+            build: buildBruteforceSteps,
+            labels: ["left", "Value range", "kept"],
+            description: `Strategy shown (<code>solution/MakeArrayContinuousBruteforce.kt</code>): for every unique value as
+                the minimum, <strong>scan again</strong> how many values fit into <code>[min, min + n − 1]</code>.
+                O(n log n + m²) time, O(m) space.`
+        },
+        binarySearch: {
+            build: buildBinarySearchSteps,
+            labels: ["left", "Value range", "Search"],
+            description: `Strategy shown (<code>solution/MakeArrayContinuousBinarySearch.kt</code>): for every left index,
+                <strong>binary search</strong> the last value that still fits into the range.
+                O(n log n) time, O(m) space.`
+        },
+        slidingWindow: {
+            build: buildSlidingWindowSteps,
+            labels: ["left · right", "Value range", "kept"],
+            description: `Strategy shown (<code>solution/MakeArrayContinuousSlidingWindow.kt</code>): a
+                <strong style="color: var(--window)">window</strong> over the sorted unique values; when left moves on,
+                right only grows. O(n log n) for sorting, then O(m), O(m) space.`
+        }
+    };
+
+    // Cross-checks: the sliding window tab is checked against the bruteforce, the others against the sliding window.
+    function minOperationsBruteforce(input) {
+        const n = input.length;
+        if (n < 2) {
+            return 0;
+        }
+        const sorted = uniqueSorted(input);
+        let best = Infinity;
+        for (let left = 0; left < sorted.length; left++) {
+            let kept = 0;
+            for (let right = left; right < sorted.length && sorted[right] <= sorted[left] + n - 1; right++) {
+                kept++;
+            }
+            best = Math.min(best, n - kept);
+        }
+        return best;
+    }
+
+    function minOperationsSlidingWindow(input) {
+        const n = input.length;
+        if (n < 2) {
+            return 0;
+        }
+        const sorted = uniqueSorted(input);
+        let best = Infinity;
+        let right = 0;
+        for (let left = 0; left < sorted.length; left++) {
+            while (right < sorted.length && sorted[right] - sorted[left] <= n - 1) {
+                right++;
+            }
+            best = Math.min(best, n - (right - left));
+        }
+        return best;
+    }
+
+    function el(name, attrs = {}, content) {
+        const node = document.createElementNS(SVG_NS, name);
+        for (const [key, value] of Object.entries(attrs)) {
+            node.setAttribute(key, value);
+        }
+        if (content !== undefined) {
+            node.textContent = content;
+        }
+        return node;
+    }
+
+    function renderChart(step) {
+        const svg = document.getElementById("chart");
+        svg.replaceChildren();
+
+        const sorted = uniqueSorted(nums);
+        const n = nums.length;
+        const cw = Math.min(64, 680 / Math.max(n, 1));
+        const ch = 40;
+        const rowLeft = count => (W - count * cw) / 2 + 30;
+        const fontSize = Math.min(15, cw * 0.32);
+
+        // input row: later copies of a value are duplicates and can never be kept
+        const numsLeft = rowLeft(n);
+        const seen = new Set();
+        svg.append(el("text", { x: numsLeft - 10, y: NUMS_Y + 25, "text-anchor": "end", "font-size": 12, "font-weight": 700, fill: "var(--text)" }, "nums"));
+        nums.forEach((value, i) => {
+            const dup = seen.has(value);
+            seen.add(value);
+            const x = numsLeft + i * cw;
+            svg.append(el("rect", {
+                x: x + 2, y: NUMS_Y, width: cw - 4, height: ch, rx: 4,
+                fill: dup ? "var(--dup)" : "var(--cell)", "fill-opacity": dup ? 0.35 : 0.15,
+                stroke: dup ? "var(--dup)" : "var(--cell)", "stroke-width": 1.5, "stroke-dasharray": dup ? "4 3" : ""
+            }));
+            svg.append(el("text", {
+                x: x + cw / 2, y: NUMS_Y + 25, "text-anchor": "middle", "font-size": fontSize, "font-weight": 600,
+                fill: dup ? "var(--muted)" : "var(--text)", "text-decoration": dup ? "line-through" : ""
+            }, value));
+            svg.append(el("text", { x: x + cw / 2, y: NUMS_Y + ch + 15, "text-anchor": "middle", "font-size": 11, fill: "var(--muted)" }, dup ? "dup" : i));
+        });
+
+        // arrow from the input to the sorted unique values
+        svg.append(el("text", { x: W / 2 + 30, y: SORTED_Y - 40, "text-anchor": "middle", "font-size": 12, fill: "var(--muted)" }, "↓ distinct + sorted"));
+
+        const sortedLeft = rowLeft(sorted.length);
+        const x = i => sortedLeft + i * cw;
+
+        // window behind the kept cells, labelled with the value range
+        if (step.window && step.window.to >= step.window.from) {
+            svg.append(el("rect", {
+                x: x(step.window.from) - 3, y: SORTED_Y - 4, width: (step.window.to - step.window.from + 1) * cw + 6, height: ch + 8, rx: 7,
+                fill: "var(--window)", "fill-opacity": 0.12, stroke: "var(--window)", "stroke-width": 2
+            }));
+        }
+        if (step.range) {
+            const anchor = step.window ? x(step.window.from) : x(0);
+            svg.append(el("text", {
+                x: anchor, y: SORTED_Y - 12, "font-size": 13, "font-weight": 700, fill: "var(--window)"
+            }, `range [${step.range.low}, ${step.range.high}]`));
+        }
+
+        svg.append(el("text", { x: sortedLeft - 10, y: SORTED_Y + 25, "text-anchor": "end", "font-size": 12, "font-weight": 700, fill: "var(--text)" }, "sorted"));
+        sorted.forEach((value, i) => {
+            const state = step.cells[i];
+            const stroke = { in: "var(--window)", out: "var(--out)", active: "var(--cursor)" }[state] || "var(--cell)";
+            svg.append(el("rect", {
+                x: x(i) + 2, y: SORTED_Y, width: cw - 4, height: ch, rx: 4,
+                fill: state === "out" ? "var(--out)" : "var(--cell)", "fill-opacity": state === "faded" ? 0.05 : 0.15,
+                stroke, "stroke-width": state === "active" ? 3 : 1.5, "stroke-opacity": state === "faded" ? 0.35 : 1
+            }));
+            svg.append(el("text", {
+                x: x(i) + cw / 2, y: SORTED_Y + 25, "text-anchor": "middle", "font-size": fontSize, "font-weight": 600,
+                fill: state === "faded" ? "var(--muted)" : "var(--text)"
+            }, value));
+            svg.append(el("text", { x: x(i) + cw / 2, y: SORTED_Y + ch + 15, "text-anchor": "middle", "font-size": 11, fill: "var(--muted)" }, i));
+        });
+
+        // pointers under the index labels, stacked when two share an index
+        const used = {};
+        for (const { index, label } of step.pointers) {
+            if (index >= 0 && index < sorted.length) {
+                const row = used[index] = (used[index] || 0) + 1;
+                svg.append(el("text", {
+                    x: x(index) + cw / 2, y: SORTED_Y + ch + 18 + row * 16, "text-anchor": "middle", "font-size": 12, "font-weight": 700, fill: "var(--cursor)"
+                }, `▲ ${label}`));
+            }
+        }
+    }
+
+    function render() {
+        const step = steps[current];
+        const isDone = current === steps.length - 1;
+        const config = STRATEGIES[strategy];
+
+        renderChart(step);
+
+        config.labels.forEach((label, i) => {
+            document.getElementById(`label${i}`).textContent = label;
+            document.getElementById(`stat${i}`).textContent = step.stats[i];
+        });
+        document.getElementById("counter").textContent = step.counter;
+
+        const message = document.getElementById("message");
+        message.textContent = step.message;
+        message.style.borderLeftColor = step.color || "";
+
+        const [checkName, check] = strategy === "slidingWindow"
+            ? ["bruteforce", minOperationsBruteforce]
+            : ["sliding window", minOperationsSlidingWindow];
+        const expected = check(nums);
+        document.getElementById("result").textContent = isDone
+            ? `Min operations = ${step.counter} ${step.counter === expected ? "✓" : "✗"} (${checkName} cross-check: ${expected})`
+            : "";
+
+        const list = document.getElementById("log");
+        list.replaceChildren(...step.log.map(entry => {
+            const item = document.createElement("li");
+            item.textContent = entry;
+            return item;
+        }));
+        document.getElementById("noLog").style.display = step.log.length ? "none" : "block";
+
+        document.getElementById("reset").disabled = current === 0;
+        document.getElementById("back").disabled = current === 0;
+        document.getElementById("next").disabled = isDone;
+    }
+
+    // rebuild the snapshots for the current input and strategy, start from the beginning
+    function rebuild() {
+        stop();
+        steps = STRATEGIES[strategy].build(nums);
+        current = 0;
+        render();
+    }
+
+    function load(newNums) {
+        nums = newNums;
+        document.getElementById("custom").value = nums.join(",");
+        document.getElementById("error").textContent = "";
+        rebuild();
+    }
+
+    function selectStrategy(name) {
+        strategy = STRATEGIES[name] ? name : "slidingWindow";
+        document.querySelectorAll("[data-strategy]").forEach(tab => {
+            tab.setAttribute("aria-selected", tab.dataset.strategy === strategy);
+        });
+        document.getElementById("strategy").innerHTML = STRATEGIES[strategy].description;
+        try {
+            history.replaceState(null, "", `#${strategy}`);
+        } catch (e) {
+            // some browsers block history changes for pages opened from disk, the tab still works
+        }
+    }
+
+    function go(index) {
+        current = Math.max(0, Math.min(steps.length - 1, index));
+        render();
+    }
+
+    function play() {
+        if (current === steps.length - 1) {
+            current = 0;
+        }
+        document.getElementById("play").textContent = "⏸ Pause";
+        timer = setInterval(() => {
+            if (current >= steps.length - 1) {
+                stop();
+                return;
+            }
+            go(current + 1);
+        }, 800);
+    }
+
+    function stop() {
+        clearInterval(timer);
+        timer = null;
+        document.getElementById("play").textContent = "▶ Play";
+    }
+
+    function parseCustom(text) {
+        const values = text.split(/[\s,]+/).filter(Boolean).map(Number);
+        if (values.length === 0) {
+            throw new Error("Enter at least one number.");
+        }
+        if (values.length > 12) {
+            throw new Error("Keep it to 12 numbers or fewer so the cells stay readable.");
+        }
+        if (values.some(v => !Number.isInteger(v) || v < 1 || v > 1e9)) {
+            throw new Error("Numbers must be whole numbers between 1 and 10^9.");
+        }
+        return values;
+    }
+
+    document.querySelectorAll("[data-strategy]").forEach(tab => {
+        tab.addEventListener("click", () => {
+            selectStrategy(tab.dataset.strategy);
+            rebuild();
+        });
+    });
+
+    document.querySelectorAll("[data-example]").forEach(button => {
+        button.addEventListener("click", () => load(button.dataset.example.split(",").map(Number)));
+    });
+
+    document.getElementById("random").addEventListener("click", () => {
+        const length = 5 + Math.floor(Math.random() * 5);
+        load(Array.from({ length }, () => 1 + Math.floor(Math.random() * 15)));
+    });
+
+    document.getElementById("load").addEventListener("click", () => {
+        try {
+            load(parseCustom(document.getElementById("custom").value));
+        } catch (e) {
+            document.getElementById("error").textContent = e.message;
+        }
+    });
+
+    document.getElementById("custom").addEventListener("keydown", e => {
+        if (e.key === "Enter") {
+            document.getElementById("load").click();
+        }
+    });
+
+    document.getElementById("reset").addEventListener("click", () => {
+        stop();
+        go(0);
+    });
+    document.getElementById("back").addEventListener("click", () => {
+        stop();
+        go(current - 1);
+    });
+    document.getElementById("next").addEventListener("click", () => {
+        stop();
+        go(current + 1);
+    });
+    document.getElementById("play").addEventListener("click", () => (timer ? stop() : play()));
+
+    document.addEventListener("keydown", e => {
+        if (e.target.tagName === "INPUT") {
+            return;
+        }
+        if (e.key === "ArrowRight") {
+            stop();
+            go(current + 1);
+        } else if (e.key === "ArrowLeft") {
+            stop();
+            go(current - 1);
+        } else if (e.key === "End") {
+            // without this, the browser also scrolls to the bottom of the page
+            e.preventDefault();
+            stop();
+            go(steps.length - 1);
+        } else if (e.key === " ") {
+            e.preventDefault();
+            timer ? stop() : play();
+        }
+    });
+
+    // the selected tab is kept in the URL hash, e.g. MakeArrayContinuous.html#bruteforce
+    selectStrategy(location.hash.slice(1));
+    load([1, 2, 3, 5, 6]);
+</script>
+</body>
+</html>
