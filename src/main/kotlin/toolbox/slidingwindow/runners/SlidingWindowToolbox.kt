@@ -1,10 +1,12 @@
 package toolbox.slidingwindow.runners
 
+import toolbox.slidingwindow.anagramStarts
 import toolbox.slidingwindow.countAtLeastKDistinct
 import toolbox.slidingwindow.countAtMostKDistinct
 import toolbox.slidingwindow.countExactlyKDistinct
 import toolbox.slidingwindow.longestAtMostKDistinct
 import toolbox.slidingwindow.longestRun
+import toolbox.slidingwindow.maxCountWithinRange
 import toolbox.slidingwindow.maxSubarraySum
 import toolbox.slidingwindow.maxWindowSum
 import toolbox.slidingwindow.shortestAtLeastKDistinct
@@ -24,6 +26,9 @@ fun main() {
     demo("maxWindowSum([1, 4, 2, 10, 23, 3, 1, 0, 20], 4)") {
         maxWindowSum(intArrayOf(1, 4, 2, 10, 23, 3, 1, 0, 20), 4)
     }
+    demo("anagramStarts(\"cbaebabacd\", \"abc\")") {
+        anagramStarts("cbaebabacd", "abc")
+    }
     println()
 
     println("Resetting window")
@@ -38,6 +43,9 @@ fun main() {
     println("Maximum window")
     demo("longestAtMostKDistinct([1, 2, 1, 2, 3], 2)") {
         longestAtMostKDistinct(intArrayOf(1, 2, 1, 2, 3), 2)
+    }
+    demo("maxCountWithinRange([1, 10, 2, 3, 12, 11], 2)") {
+        maxCountWithinRange(intArrayOf(1, 10, 2, 3, 12, 11), 2)
     }
     println()
 

@@ -10,6 +10,10 @@ constraint is monotonic the other way round: if a window is valid, every window 
 When to reach for it: "shortest subarray / substring with at least k distinct values", "minimum size subarray with
 sum >= target" (non-negative values), "minimum window substring that contains all characters of t".
 
+Seen in:
+    questions/slidingwindow/shortest_all_letters/solution/ShortestAllLettersSlidingWindow.kt    letters of sub still needed
+    questions/slidingwindow/smallest_range_k_lists/solution/SmallestRangeKListsSlidingWindow.kt    k distinct list ids over merged values
+
 Kotlin: record inside the shrink loop, while the window is still valid. Start with Int.MAX_VALUE and return -1 if it
 never changed, so "no valid window" isn't mistaken for a length.
 

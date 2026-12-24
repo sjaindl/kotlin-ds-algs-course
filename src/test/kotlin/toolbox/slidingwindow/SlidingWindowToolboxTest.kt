@@ -48,6 +48,17 @@ class SlidingWindowToolboxTest {
     }
 
     @Test
+    fun `anagram starts`() {
+        assertEquals(listOf(0, 6), anagramStarts("cbaebabacd", "abc"))
+        assertEquals(listOf(0, 1, 2), anagramStarts("abab", "ab")) // overlapping matches
+        assertEquals(listOf(0), anagramStarts("aab", "aab")) // p == s, repeated letter
+        assertEquals(emptyList(), anagramStarts("aab", "abb")) // same letters, wrong counts
+        assertEquals(emptyList(), anagramStarts("ab", "abc")) // p longer than s
+        assertEquals(listOf(0, 1, 2), anagramStarts("aaa", "a")) // single letter
+        assertEquals(List(99_991) { it }, anagramStarts("a".repeat(100_000), "a".repeat(10))) // large
+    }
+
+    @Test
     fun `longest run`() {
         assertEquals(3, longestRun(intArrayOf(1, 1, 0, 1, 1, 1)) { it == 1 }) // longest run at the end
         assertEquals(2, longestRun(intArrayOf(1, 1, 0, 1)) { it == 1 }) // longest run at the start
@@ -72,6 +83,17 @@ class SlidingWindowToolboxTest {
         distinctCases.forEach { case ->
             assertEquals(case.longest, longestAtMostKDistinct(case.nums, case.k), label(case))
         }
+    }
+
+    @Test
+    fun `max count within range`() {
+        assertEquals(3, maxCountWithinRange(intArrayOf(1, 10, 2, 3, 12, 11), 2))
+        assertEquals(3, maxCountWithinRange(intArrayOf(5, 5, 5), 0)) // width 0: equal values only
+        assertEquals(1, maxCountWithinRange(intArrayOf(1, 3, 5), 1)) // no two values fit
+        assertEquals(4, maxCountWithinRange(intArrayOf(4, 1, 3, 2), 3)) // unsorted input, all fit
+        assertEquals(1, maxCountWithinRange(intArrayOf(7), 0)) // single element
+        assertEquals(0, maxCountWithinRange(intArrayOf(), 5)) // empty
+        assertEquals(2, maxCountWithinRange(intArrayOf(Int.MIN_VALUE, -1, Int.MAX_VALUE), Int.MAX_VALUE)) // difference overflows Int
     }
 
     @Test
