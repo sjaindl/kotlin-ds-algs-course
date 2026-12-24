@@ -1,0 +1,583 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smallest Range Covering K Lists</title>
+<link rel="icon" type="image/png" href="../../../../../../udemy.png">
+<link rel="stylesheet" href="../../visualizer.css">
+<style>
+    :root {
+        --cell: #6b7280;
+        --window: #3b6fd8;
+        --l0: #2563eb;
+        --l1: #db2777;
+        --l2: #16a34a;
+        --l3: #d97706;
+        --l4: #7c3aed;
+        --counter: var(--window);
+    }
+
+    @media (prefers-color-scheme: dark) {
+        :root {
+            --cell: #9aa0a8;
+            --window: #6d9bff;
+            --l0: #6d9bff;
+            --l1: #f472b6;
+            --l2: #34d399;
+            --l3: #fbbf24;
+            --l4: #a78bfa;
+        }
+    }
+</style>
+</head>
+<body>
+<main>
+    <h1>Find the smallest range that covers a value from every list</h1>
+    <div class="card">
+        <p>
+            You have <code>k</code> sorted integer lists. Find the smallest range <code>[a, b]</code> that contains at
+            least one number from each list.
+        </p>
+        <p>
+            A range <code>[a, b]</code> is smaller than <code>[c, d]</code> if
+            1) <code>b - a &lt; d - c</code>, or
+            2) <code>b - a == d - c</code> and <code>a &lt; c</code>.
+        </p>
+    </div>
+
+    <div class="tabs" role="tablist">
+        <button class="tab" role="tab" data-strategy="minPointer">Min pointer</button>
+        <button class="tab" role="tab" data-strategy="slidingWindow">Sliding window</button>
+    </div>
+    <p class="subtitle" id="strategy"></p>
+
+    <div class="card">
+        <div class="row">
+            <button data-example="4,10,15,24,26;0,9,12,20;5,18,22,30">Example 1</button>
+            <button data-example="1,2,3;1,2,3;1,2,3">Example 2</button>
+            <button id="random">Random</button>
+            <input id="custom" placeholder="Custom lists, separated by ;, e.g. 1,5,9;4,8;2,6">
+            <button id="load">Load</button>
+        </div>
+        <div class="error" id="error"></div>
+    </div>
+
+    <div class="card">
+        <svg id="chart" viewBox="0 0 800 300" role="img" aria-label="The k lists, the merged sorted values and the current window"></svg>
+        <div class="row controls">
+            <button id="reset" title="Reset">⏮ Reset</button>
+            <button id="back" title="Back (←)">◀ Back</button>
+            <button id="play" class="primary" title="Play / Pause (Space)">▶ Play</button>
+            <button id="next" title="Next (→)">Next ▶</button>
+        </div>
+        <p class="muted hint">
+            Keyboard: <kbd>←</kbd> <kbd>→</kbd> step, <kbd>Space</kbd> play / pause, <kbd>End</kbd> last step
+        </p>
+    </div>
+
+    <div class="card">
+        <div class="grid">
+            <div class="stat">
+                <div class="label" id="label0"></div>
+                <div class="value" id="stat0">–</div>
+            </div>
+            <div class="stat">
+                <div class="label" id="label1"></div>
+                <div class="value" id="stat1">–</div>
+            </div>
+            <div class="stat">
+                <div class="label" id="label2"></div>
+                <div class="value" id="stat2">–</div>
+            </div>
+            <div class="stat">
+                <div class="label" id="counterLabel">Smallest range</div>
+                <div class="value counter" id="counter">–</div>
+            </div>
+        </div>
+        <div class="message" id="message"></div>
+        <div class="result" id="result"></div>
+        <div style="margin-top: 12px">
+            <strong>Log</strong>
+            <ol id="log"></ol>
+            <div class="muted" id="noLog">Nothing done yet.</div>
+        </div>
+    </div>
+</main>
+
+<script>
+    const SVG_NS = "http://www.w3.org/2000/svg";
+    const W = 800;
+    const LISTS_Y = 20;     // top of the first list row
+    const ROW_H = 44;       // height of one list row
+    const color = list => `var(--l${list % 5})`;
+
+    let lists = [];
+    let strategy = "slidingWindow";
+    let steps = [];     // snapshot after each step, steps[0] = before the first action
+    let current = 0;
+    let timer = null;
+
+    const width = range => range[1] - range[0];
+    const smaller = (cur, best) => best === null || width(cur) < width(best) || (width(cur) === width(best) && cur[0] < best[0]);
+    const show = range => range ? `[${range[0]}, ${range[1]}]` : "–";
+
+    // all values with their list and position, sorted by value (stable, like sortedBy in Kotlin)
+    const mergeLists = input => input
+        .flatMap((list, listIndex) => list.map((value, index) => ({ value, list: listIndex, index })))
+        .sort((a, b) => a.value - b.value);
+
+    // Every builder records snapshots of the same shape, so one renderer draws all strategies:
+    //   picked:  per list the set of positions that are selected (pointer or inside the window)
+    //   pointer: per list the pointer position (min pointer), or null
+    //   window:  { from, to } merged range [from, to), or null when the merged row is hidden
+    //   counts:  per list how many of its values are inside the window, or null
+    //   range:   the candidate range [min, max] of this step, or null
+    function recorder(input) {
+        const steps = [];
+        const log = [];
+        const state = { best: null };
+        const record = fields => steps.push({
+            log: [...log], best: state.best, counter: show(state.best),
+            picked: input.map(() => new Set()), pointer: null, window: null, counts: null, range: null,
+            stats: ["–", "–", "–"], color: null,
+            ...fields
+        });
+        return { steps, log, state, record };
+    }
+
+    // One pointer per list, always advance the minimum, mirrors solution/SmallestRangeKListsMinPointer.kt.
+    function buildMinPointerSteps(input) {
+        const { steps, log, state, record } = recorder(input);
+        const k = input.length;
+        const indices = Array(k).fill(0);
+
+        const currentRange = () => {
+            const values = indices.map((index, list) => input[list][index]);
+            return [Math.min(...values), Math.max(...values)];
+        };
+        const snapshot = fields => record({
+            picked: indices.map(index => new Set([index])), pointer: [...indices], ...fields
+        });
+
+        let range = currentRange();
+        state.best = range;
+        log.push(`start: ${show(range)}, width ${width(range)}`);
+        snapshot({
+            range, stats: [`[${indices.join(", ")}]`, show(range), width(range)], color: "var(--cursor)",
+            message: `Point at the first value of every list: they cover all ${k} lists with ${show(range)}. Then keep advancing the pointer at the smallest value.`
+        });
+
+        while (true) {
+            let minList = -1;
+            for (let list = 0; list < k; list++) {
+                if (indices[list] >= input[list].length - 1) {
+                    continue;
+                }
+                if (minList === -1 || input[list][indices[list]] < input[minList][indices[minList]]) {
+                    minList = list;
+                }
+            }
+            if (minList === -1) {
+                break;
+            }
+
+            const from = input[minList][indices[minList]];
+            indices[minList]++;
+            range = currentRange();
+            const better = smaller(range, state.best);
+            if (better) {
+                state.best = range;
+            }
+            log.push(`advance list ${minList} (${from} → ${input[minList][indices[minList]]}): ${show(range)}${better ? " — new best" : ""}`);
+            snapshot({
+                range, stats: [`[${indices.join(", ")}]`, show(range), width(range)], color: better ? "var(--good)" : color(minList),
+                message: `${from} in list ${minList} is the smallest value that can still move: advance it. Now ${show(range)}, width ${width(range)}` +
+                    (better ? " — the new smallest range." : `, not smaller than ${show(state.best)}.`)
+            });
+        }
+
+        snapshot({
+            stats: [`[${indices.join(", ")}]`, "done", "–"], color: "var(--good)",
+            message: `No pointer can advance any further. Done: the smallest range is ${show(state.best)}.`
+        });
+        return steps;
+    }
+
+    // Minimum window over the merged values, mirrors solution/SmallestRangeKListsSlidingWindow.kt.
+    function buildSlidingWindowSteps(input) {
+        const { steps, log, state, record } = recorder(input);
+        const k = input.length;
+        const merged = mergeLists(input);
+        const counts = Array(k).fill(0);
+        let covered = 0;
+        let left = 0;
+        let right = 0;
+
+        const snapshot = fields => {
+            const picked = input.map(() => new Set());
+            for (let i = left; i < right; i++) {
+                picked[merged[i].list].add(merged[i].index);
+            }
+            record({ picked, window: { from: left, to: right }, counts: [...counts], ...fields });
+        };
+
+        snapshot({
+            message: `Merge all ${merged.length} values, sorted, and remember the list of each. Find the shortest window that contains a value from all ${k} lists.`
+        });
+
+        while (true) {
+            if (covered < k) {
+                if (right === merged.length) {
+                    break;
+                }
+                const { value, list } = merged[right];
+                const before = covered;
+                if (counts[list]++ === 0) {
+                    covered++;
+                }
+                right++;
+                snapshot({
+                    stats: [`${left} · ${right}`, `${covered} / ${k}`, "–"], color: color(list),
+                    message: `${before} / ${k} lists covered: grow, add ${value} from list ${list}` +
+                        (covered > before ? `. Now ${covered} / ${k}.` : `, which list ${list} already had.`)
+                });
+            } else {
+                const range = [merged[left].value, merged[right - 1].value];
+                const better = smaller(range, state.best);
+                if (better) {
+                    state.best = range;
+                    log.push(`window [${left}, ${right}): ${show(range)}, width ${width(range)} — new best`);
+                }
+                snapshot({
+                    range, stats: [`${left} · ${right}`, `${covered} / ${k}`, show(range)], color: better ? "var(--good)" : "var(--cursor)",
+                    message: `All ${k} lists covered by ${show(range)}, width ${width(range)}` +
+                        (better ? " — the new smallest range." : `, not smaller than ${show(state.best)}.`) +
+                        ` Shrink: drop ${merged[left].value} from list ${merged[left].list}.`
+                });
+
+                const { list } = merged[left];
+                if (--counts[list] === 0) {
+                    covered--;
+                }
+                left++;
+            }
+        }
+
+        snapshot({
+            stats: [`${left} · ${right}`, `${covered} / ${k}`, "done"], color: "var(--good)",
+            message: `right reached the end and the window no longer covers all lists. Done: the smallest range is ${show(state.best)}.`
+        });
+        return steps;
+    }
+
+    const STRATEGIES = {
+        minPointer: {
+            build: buildMinPointerSteps,
+            labels: ["Pointers", "Current range", "Width"],
+            description: `Strategy shown (<code>solution/SmallestRangeKListsMinPointer.kt</code>): one
+                <strong>pointer per list</strong>; always advance the smallest value and rescan all k pointers for
+                min and max. O(n · k) time, O(k) space.`
+        },
+        slidingWindow: {
+            build: buildSlidingWindowSteps,
+            labels: ["left · right", "Lists covered", "Window range"],
+            description: `Strategy shown (<code>solution/SmallestRangeKListsSlidingWindow.kt</code>): merge and sort all values,
+                then find the shortest <strong style="color: var(--window)">window</strong> that covers every list.
+                O(n log n) time, O(n + k) space.`
+        }
+    };
+
+    // Cross-check: each tab is checked against the other approach.
+    const answer = steps => show(steps[steps.length - 1].best);
+
+    function el(name, attrs = {}, content) {
+        const node = document.createElementNS(SVG_NS, name);
+        for (const [key, value] of Object.entries(attrs)) {
+            node.setAttribute(key, value);
+        }
+        if (content !== undefined) {
+            node.textContent = content;
+        }
+        return node;
+    }
+
+    function renderChart(step) {
+        const svg = document.getElementById("chart");
+        svg.replaceChildren();
+
+        const k = lists.length;
+        const merged = mergeLists(lists);
+        const showMerged = step.window !== null;
+        const mergedY = LISTS_Y + k * ROW_H + 40;
+        const height = showMerged ? mergedY + 120 : LISTS_Y + k * ROW_H + 20;
+        svg.setAttribute("viewBox", `0 0 ${W} ${height}`);
+
+        // one row per list, selected values are filled in the list colour
+        const cw = 48;
+        const listsLeft = 130;
+        lists.forEach((list, li) => {
+            const y = LISTS_Y + li * ROW_H;
+            const covered = step.counts ? step.counts[li] > 0 : true;
+            svg.append(el("text", { x: listsLeft - 14, y: y + 23, "text-anchor": "end", "font-size": 13, "font-weight": 700, fill: color(li) }, `list ${li}`));
+            if (step.counts) {
+                svg.append(el("text", {
+                    x: listsLeft - 70, y: y + 23, "text-anchor": "end", "font-size": 12, "font-weight": 700, fill: covered ? "var(--good)" : "var(--muted)"
+                }, `${covered ? "✓" : "·"} ${step.counts[li]}`));
+            }
+            list.forEach((value, i) => {
+                const picked = step.picked[li].has(i);
+                const passed = step.pointer && i < step.pointer[li];
+                svg.append(el("rect", {
+                    x: listsLeft + i * cw + 2, y, width: cw - 4, height: ROW_H - 10, rx: 4,
+                    fill: color(li), "fill-opacity": picked ? 0.35 : passed ? 0.04 : 0.1,
+                    stroke: color(li), "stroke-width": picked ? 2.5 : 1, "stroke-opacity": passed ? 0.3 : 1
+                }));
+                svg.append(el("text", {
+                    x: listsLeft + i * cw + cw / 2, y: y + 23, "text-anchor": "middle", "font-size": 14, "font-weight": 600,
+                    fill: passed ? "var(--muted)" : "var(--text)"
+                }, value));
+            });
+            if (step.pointer) {
+                const i = step.pointer[li];
+                svg.append(el("text", {
+                    x: listsLeft + list.length * cw + 8, y: y + 23, "font-size": 12, "font-weight": 700, fill: "var(--cursor)"
+                }, `◀ index ${i}`));
+            }
+        });
+
+        // candidate range in this step
+        if (step.range) {
+            svg.append(el("text", {
+                x: W - 20, y: LISTS_Y + 23, "text-anchor": "end", "font-size": 14, "font-weight": 700, fill: "var(--cursor)"
+            }, `range ${show(step.range)}`));
+        }
+
+        if (!showMerged) {
+            return;
+        }
+
+        // merged row: every value coloured by its list, the window around it
+        const mw = Math.min(48, 740 / merged.length);
+        const mergedLeft = (W - merged.length * mw) / 2;
+        const mx = i => mergedLeft + i * mw;
+        svg.append(el("text", { x: mergedLeft, y: mergedY - 12, "font-size": 12, "font-weight": 700, fill: "var(--text)" }, "merged, sorted by value"));
+        const { from, to } = step.window;
+        if (to > from) {
+            svg.append(el("rect", {
+                x: mx(from) - 3, y: mergedY - 4, width: (to - from) * mw + 6, height: 48, rx: 7,
+                fill: "var(--window)", "fill-opacity": 0.12, stroke: "var(--window)", "stroke-width": 2
+            }));
+        }
+        merged.forEach(({ value, list }, i) => {
+            const inside = i >= from && i < to;
+            svg.append(el("rect", {
+                x: mx(i) + 2, y: mergedY, width: mw - 4, height: 40, rx: 4,
+                fill: color(list), "fill-opacity": inside ? 0.35 : 0.08, stroke: color(list), "stroke-width": inside ? 2 : 1
+            }));
+            svg.append(el("text", {
+                x: mx(i) + mw / 2, y: mergedY + 20, "text-anchor": "middle", "font-size": Math.min(14, mw * 0.4), "font-weight": 600, fill: "var(--text)"
+            }, value));
+            svg.append(el("text", {
+                x: mx(i) + mw / 2, y: mergedY + 34, "text-anchor": "middle", "font-size": 10, fill: color(list)
+            }, `L${list}`));
+            svg.append(el("text", { x: mx(i) + mw / 2, y: mergedY + 56, "text-anchor": "middle", "font-size": 10, fill: "var(--muted)" }, i));
+        });
+
+        // pointers: left on the first value in the window, right one past the last one
+        const pointers = [{ index: from, label: "left" }, { index: to, label: "right" }];
+        const used = {};
+        for (const { index, label } of pointers) {
+            const row = used[index] = (used[index] || 0) + 1;
+            const px = index < merged.length ? mx(index) + mw / 2 : mx(merged.length) + 10;
+            svg.append(el("text", {
+                x: px, y: mergedY + 58 + row * 16, "text-anchor": "middle", "font-size": 12, "font-weight": 700, fill: "var(--cursor)"
+            }, `▲ ${label}`));
+        }
+    }
+
+    function render() {
+        const step = steps[current];
+        const isDone = current === steps.length - 1;
+        const config = STRATEGIES[strategy];
+
+        renderChart(step);
+
+        config.labels.forEach((label, i) => {
+            document.getElementById(`label${i}`).textContent = label;
+            document.getElementById(`stat${i}`).textContent = step.stats[i];
+        });
+        document.getElementById("counter").textContent = step.counter;
+
+        const message = document.getElementById("message");
+        message.textContent = step.message;
+        message.style.borderLeftColor = step.color || "";
+
+        const [checkName, check] = strategy === "slidingWindow"
+            ? ["min pointer", buildMinPointerSteps]
+            : ["sliding window", buildSlidingWindowSteps];
+        const got = answer(steps);
+        const expected = answer(check(lists));
+        document.getElementById("result").textContent = isDone
+            ? `Smallest range = ${got} ${got === expected ? "✓" : "✗"} (${checkName} cross-check: ${expected})`
+            : "";
+
+        const list = document.getElementById("log");
+        list.replaceChildren(...step.log.map(entry => {
+            const item = document.createElement("li");
+            item.textContent = entry;
+            return item;
+        }));
+        document.getElementById("noLog").style.display = step.log.length ? "none" : "block";
+
+        document.getElementById("reset").disabled = current === 0;
+        document.getElementById("back").disabled = current === 0;
+        document.getElementById("next").disabled = isDone;
+    }
+
+    // rebuild the snapshots for the current input and strategy, start from the beginning
+    function rebuild() {
+        stop();
+        steps = STRATEGIES[strategy].build(lists);
+        current = 0;
+        render();
+    }
+
+    function load(newLists) {
+        lists = newLists;
+        document.getElementById("custom").value = lists.map(list => list.join(",")).join("; ");
+        document.getElementById("error").textContent = "";
+        rebuild();
+    }
+
+    function selectStrategy(name) {
+        strategy = STRATEGIES[name] ? name : "slidingWindow";
+        document.querySelectorAll("[data-strategy]").forEach(tab => {
+            tab.setAttribute("aria-selected", tab.dataset.strategy === strategy);
+        });
+        document.getElementById("strategy").innerHTML = STRATEGIES[strategy].description;
+        try {
+            history.replaceState(null, "", `#${strategy}`);
+        } catch (e) {
+            // some browsers block history changes for pages opened from disk, the tab still works
+        }
+    }
+
+    function go(index) {
+        current = Math.max(0, Math.min(steps.length - 1, index));
+        render();
+    }
+
+    function play() {
+        if (current === steps.length - 1) {
+            current = 0;
+        }
+        document.getElementById("play").textContent = "⏸ Pause";
+        timer = setInterval(() => {
+            if (current >= steps.length - 1) {
+                stop();
+                return;
+            }
+            go(current + 1);
+        }, 800);
+    }
+
+    function stop() {
+        clearInterval(timer);
+        timer = null;
+        document.getElementById("play").textContent = "▶ Play";
+    }
+
+    function parseLists(text) {
+        const newLists = text.split(";").map(part => part.split(/[\s,]+/).filter(Boolean).map(Number));
+        if (newLists.length === 0 || newLists.length > 5) {
+            throw new Error("Enter 1 to 5 lists, separated by ;.");
+        }
+        if (newLists.some(list => list.length === 0 || list.length > 8)) {
+            throw new Error("Every list needs 1 to 8 values.");
+        }
+        if (newLists.some(list => list.some(v => !Number.isInteger(v) || Math.abs(v) > 100000))) {
+            throw new Error("Values must be whole numbers between -100000 and 100000.");
+        }
+        if (newLists.some(list => list.some((v, i) => i > 0 && v < list[i - 1]))) {
+            throw new Error("Every list must be sorted in non-decreasing order.");
+        }
+        if (newLists.reduce((sum, list) => sum + list.length, 0) > 20) {
+            throw new Error("Keep it to 20 values in total so the merged row stays readable.");
+        }
+        return newLists;
+    }
+
+    document.querySelectorAll("[data-strategy]").forEach(tab => {
+        tab.addEventListener("click", () => {
+            selectStrategy(tab.dataset.strategy);
+            rebuild();
+        });
+    });
+
+    document.querySelectorAll("[data-example]").forEach(button => {
+        button.addEventListener("click", () => load(parseLists(button.dataset.example)));
+    });
+
+    document.getElementById("random").addEventListener("click", () => {
+        const k = 2 + Math.floor(Math.random() * 2);
+        load(Array.from({ length: k }, () => Array.from(
+            { length: 2 + Math.floor(Math.random() * 4) }, () => Math.floor(Math.random() * 30)
+        ).sort((a, b) => a - b)));
+    });
+
+    document.getElementById("load").addEventListener("click", () => {
+        try {
+            load(parseLists(document.getElementById("custom").value));
+        } catch (e) {
+            document.getElementById("error").textContent = e.message;
+        }
+    });
+
+    document.getElementById("custom").addEventListener("keydown", e => {
+        if (e.key === "Enter") {
+            document.getElementById("load").click();
+        }
+    });
+
+    document.getElementById("reset").addEventListener("click", () => {
+        stop();
+        go(0);
+    });
+    document.getElementById("back").addEventListener("click", () => {
+        stop();
+        go(current - 1);
+    });
+    document.getElementById("next").addEventListener("click", () => {
+        stop();
+        go(current + 1);
+    });
+    document.getElementById("play").addEventListener("click", () => (timer ? stop() : play()));
+
+    document.addEventListener("keydown", e => {
+        if (e.target.tagName === "INPUT") {
+            return;
+        }
+        if (e.key === "ArrowRight") {
+            stop();
+            go(current + 1);
+        } else if (e.key === "ArrowLeft") {
+            stop();
+            go(current - 1);
+        } else if (e.key === "End") {
+            // without this, the browser also scrolls to the bottom of the page
+            e.preventDefault();
+            stop();
+            go(steps.length - 1);
+        } else if (e.key === " ") {
+            e.preventDefault();
+            timer ? stop() : play();
+        }
+    });
+
+    // the selected tab is kept in the URL hash, e.g. SmallestRangeKLists.html#minPointer
+    selectStrategy(location.hash.slice(1));
+    load([[4, 10, 15, 24, 26], [0, 9, 12, 20], [5, 18, 22, 30]]);
+</script>
+</body>
+</html>
